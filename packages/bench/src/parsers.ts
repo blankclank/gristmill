@@ -1,0 +1,197 @@
+#!/usr/bin/env bun
+// Which CSV and XML parser, and is writing our own worth it?
+//
+// The published numbers are all V8 and all measure "parse this string". Two
+// things make them the wrong answer here: Bun runs JavaScriptCore, and the
+// pipeline never has the whole string — it has 64 KB chunks and a promise that
+// memory stays flat on a 40 GB file.
+//
+// Only streaming parsers are here. PapaParse and csv-simple-parser are the fast
+// ones people reach for and both need the whole document in memory, which fails
+// the hard constraint before throughput is worth measuring — a number for them
+// would only invite someone to trade the constraint away.
+//
+//   bun run packages/bench/src/parsers.ts
+
+import { parse as csvParse } from "csv-parse/stream";
+import { inferSchema, initParser } from "udsv";
+import { SaxesParser } from "saxes";
+import { SaxEventType, SAXParser } from "sax-wasm";
+import { csvRows, xmlRows } from "@gristmill/parsers";
+import { feed } from "@gristmill/fixtures";
+
+const ROWS = 200_000;
+const REPEATS = 3;
+const CHUNK = 64 * 1024; // what an HTTP body actually hands over
+
+type Row = Record<string, string>;
+
+// ---------------------------------------------------------------- inputs
+
+const bytesOf = async (s: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(s).arrayBuffer());
+
+const csvBytes = await bytesOf(feed({ rows: ROWS }));
+const xmlBytes = await bytesOf(feed({ rows: ROWS, format: "xml" }));
+const decoder = new TextDecoder();
+
+function* chunks(bytes: Uint8Array): Generator<Uint8Array> {
+  for (let at = 0; at < bytes.byteLength; at += CHUNK) yield bytes.subarray(at, at + CHUNK);
+}
+
+// ---------------------------------------------------------------- candidates
+
+type Candidate = { name: string; run: () => Promise<number> | number };
+
+const bytesStream = (bytes: Uint8Array) =>
+  new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const chunk of chunks(bytes)) c.enqueue(chunk);
+      c.close();
+    },
+  });
+
+/** Drain a shipped parser and count the rows that carry an id. */
+async function countOurs(rows: ReadableStream<{ id?: unknown }>): Promise<number> {
+  let n = 0;
+  const r = rows.getReader();
+  for (;;) {
+    const { done, value } = await r.read();
+    if (done) return n;
+    if (value.id) n++;
+  }
+}
+
+const countCsvParse = async () => {
+  let n = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const chunk of chunks(csvBytes)) c.enqueue(chunk);
+      c.close();
+    },
+  }).pipeThrough(
+    csvParse({ columns: true, bom: true, relax_column_count: true }) as unknown as TransformStream<
+      Uint8Array,
+      Row
+    >,
+  );
+  const r = stream.getReader();
+  for (;;) {
+    const { done, value } = await r.read();
+    if (done) return n;
+    if (value.id) n++;
+  }
+};
+
+const csvCandidates: Candidate[] = [
+  { name: "csv-parse (current)", run: countCsvParse },
+
+  { name: "ours", run: () => countOurs(csvRows(bytesStream(csvBytes))) },
+
+  {
+    name: "uDSV",
+    run: () => {
+      let n = 0;
+      const text = decoder.decode(csvBytes.subarray(0, CHUNK));
+      const parser = initParser(inferSchema(text));
+      // onData per row, so nothing accumulates — the streaming comparison would
+      // be meaningless if uDSV were quietly building the whole array.
+      const onRow = (row: Row) => {
+        if (row.id) n++;
+      };
+      for (const chunk of chunks(csvBytes)) {
+        parser.chunk<Row>(decoder.decode(chunk, { stream: true }), parser.stringObjs, onRow);
+      }
+      parser.end();
+      return n;
+    },
+  },
+];
+
+// ---------------------------------------------------------------- XML
+
+const wasm = await Bun.file(
+  Bun.resolveSync("sax-wasm/lib/sax-wasm.wasm", import.meta.dir),
+).arrayBuffer();
+
+const xmlCandidates: Candidate[] = [
+  // Ours builds an XmlNode per row; the two below only count tags. The gap
+  // between this and "saxes, count only" is what the row objects cost, and the
+  // gap between the two count-only entries is the parser choice.
+  { name: "ours (saxes)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
+
+  {
+    name: "saxes, count only",
+    run: () => {
+      let n = 0;
+      let depth = 0;
+      const parser = new SaxesParser({ fragment: false });
+      parser.on("opentag", () => {
+        if (++depth === 2) n++;
+      });
+      parser.on("closetag", () => depth--);
+      for (const chunk of chunks(xmlBytes)) parser.write(decoder.decode(chunk, { stream: true }));
+      parser.close();
+      return n;
+    },
+  },
+
+  {
+    name: "sax-wasm, count only",
+    run: async () => {
+      let n = 0;
+      let depth = 0;
+      const parser = new SAXParser(SaxEventType.OpenTag | SaxEventType.CloseTag);
+      await parser.prepareWasm(new Uint8Array(wasm));
+      parser.eventHandler = (event) => {
+        if (event === SaxEventType.OpenTag) {
+          if (++depth === 2) n++;
+        } else depth--;
+      };
+      for (const chunk of chunks(xmlBytes)) parser.write(chunk);
+      parser.end();
+      return n;
+    },
+  },
+];
+
+// ---------------------------------------------------------------- run
+
+async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
+  const t = Bun.nanoseconds();
+  const rows = await c.run();
+  return { ms: (Bun.nanoseconds() - t) / 1e6, rows };
+}
+
+async function table(title: string, mb: number, candidates: Candidate[]) {
+  const results: { name: string; ms: number; rows: number }[] = [];
+  for (const c of candidates) {
+    await measure(c); // warm the JIT
+    let best = Infinity;
+    let rows = 0;
+    for (let i = 0; i < REPEATS; i++) {
+      const r = await measure(c);
+      rows = r.rows;
+      if (r.ms < best) best = r.ms;
+    }
+    results.push({ name: c.name, ms: best, rows });
+  }
+
+  results.sort((a, b) => a.ms - b.ms);
+  const fastest = results[0]!.ms;
+  console.log(`\n${title} — ${ROWS.toLocaleString()} rows, ${mb.toFixed(0)} MB, best of ${REPEATS}\n`);
+  console.log("parser                 rows/sec     MB/sec       ms   vs best      rows");
+  for (const r of results) {
+    console.log(
+      `${r.name.padEnd(20)} ${Math.round(ROWS / (r.ms / 1000)).toLocaleString().padStart(10)} ` +
+        `${(mb / (r.ms / 1000)).toFixed(0).padStart(10)} ${r.ms.toFixed(0).padStart(8)} ` +
+        `${(r.ms / fastest).toFixed(2).padStart(7)}x ${r.rows.toLocaleString().padStart(9)}`,
+    );
+  }
+
+  const counts = new Set(results.map((r) => r.rows));
+  if (counts.size !== 1) console.log(`\nWARNING: parsers disagree on the row count: ${[...counts].join(", ")}`);
+}
+
+console.log(`Bun ${Bun.version} (JavaScriptCore), ${CHUNK / 1024} KB chunks`);
+await table("CSV", csvBytes.byteLength / 1e6, csvCandidates);
+await table("XML", xmlBytes.byteLength / 1e6, xmlCandidates);

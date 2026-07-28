@@ -210,6 +210,43 @@ non-trivial — natural backpressure, readable stack traces.
   (Rust/WASM) if XML parsing dominates the profile. Emit a row per `</item>` close and drop the
   subtree immediately.
 
+#### Measured on Bun — CSV is hand-written, XML stayed on saxes
+
+`bun run bench:parsers` (`packages/bench`) runs the candidates over generated feeds in 64 KB
+chunks, which is what an HTTP body actually delivers. Only streaming parsers are in it:
+PapaParse and csv-simple-parser are the fast ones people reach for, both need the whole
+document in memory, and that fails the hard constraint before throughput is worth measuring.
+
+```
+CSV — 200,000 rows, 53 MB       XML — 200,000 rows, 97 MB
+parser              rows/s      parser                 rows/s
+uDSV                2,132k      saxes, count only        197k
+ours                1,137k      sax-wasm, count only     170k
+csv-parse             144k      ours (saxes + nodes)     131k
+```
+
+Both recommendations above turned out wrong, in different ways.
+
+**`csv-parse` is 7.9x slower than 70 lines of hand-written scanning**, and the memory argument
+that justified it does not distinguish them — both are streaming and both stay flat, so the
+constraint that ruled out PapaParse never separated these two at all. The published benchmarks
+rating csv-parse competitive are V8. So the CSV parser is ours: find the next delimiter or
+newline with `indexOf` and slice between them, walk character by character only inside a quoted
+field.
+
+**uDSV is 1.9x faster still and was rejected on correctness.** Given a three-column header and
+a short row, it merges that row with the next one instead of padding it — `1,ok` followed by
+`2,ok,9.99` comes back as one record with `title: "ok\n2"`. Ragged rows are routine in
+affiliate feeds, and fusing two products into one is worse than any throughput number is good.
+
+**`sax-wasm` is 1.2x *slower* than `saxes` here**, against a published 1.6x win on V8 — the
+same inversion the validator bench found, and for the same reason: the WASM/codegen advantage
+does not transfer to JavaScriptCore. XML stays on `saxes`, and a hand-written XML parser is not
+worth writing, because unlike CSV the dependency is already the fast option.
+
+Effect on the example, 1M rows: total 3550ms → 2071ms, 282k → 483k rows/s, peak RSS 454 MB →
+310 MB. Coercion is now the largest stage at 58%.
+
 ---
 
 ## Schema validation for typed chunks

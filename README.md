@@ -15,7 +15,7 @@ different adapter set. No `Bun.*` outside `packages/adapter-bun/`.
 ```
 packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — zero runtime imports
-  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV today
+  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   adapter-bun/   @gristmill/adapter-bun   Bun-backed ports. HTTP SourceReader today
   fixtures/      @gristmill/fixtures      feed generator + throttling HTTP server
@@ -34,6 +34,7 @@ bun test
 bun run typecheck
 bun run example          # fetch a generated feed, parse it, print counts
 bun run bench:validators # Standard Schema implementations on JavaScriptCore
+bun run bench:parsers    # CSV and XML parsers, in 64 KB chunks
 ```
 
 ## Fixture server
