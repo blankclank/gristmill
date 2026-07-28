@@ -227,8 +227,8 @@ schema per (format, tenant) mapping their raw shape onto ours.
 2. `coerce.ts` against the price kinds — the fixture now generates the exact inputs it must handle.
 3. ~~Validation stage + TypeBox schema, benchmarked on Bun (thread 2).~~ Done — and the
    benchmark said not to bother choosing: validation is 1% of a run, and every compiled
-   validator lands within 2x on JavaScriptCore. See DESIGN.md. The example keeps its
-   hand-written schema; swapping it is one file whenever ergonomics say to.
+   validator lands within 2x on JavaScriptCore. See DESIGN.md. The example ships Zod v4 on
+   ergonomics, which cost 1% -> 10% of the run and reads better for it.
 4. XML parser + nesting/repetition in fixtures (thread 1 phase 2 + thread 3) together.
 
 ## After that

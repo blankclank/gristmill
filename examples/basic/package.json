@@ -7,11 +7,12 @@
     "start": "bun run src/index.ts"
   },
   "dependencies": {
-    "@gristmill/core": "workspace:*",
     "@gristmill/adapter-bun": "workspace:*",
-    "@gristmill/parsers": "workspace:*",
-    "@gristmill/fixtures": "workspace:*",
     "@gristmill/coerce": "workspace:*",
-    "@standard-schema/spec": "^1.1.0"
+    "@gristmill/core": "workspace:*",
+    "@gristmill/fixtures": "workspace:*",
+    "@gristmill/parsers": "workspace:*",
+    "@standard-schema/spec": "^1.1.0",
+    "zod": "^4.4.3"
   }
 }

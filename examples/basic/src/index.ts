@@ -7,16 +7,45 @@
 //
 // Edit the constants. There is no CLI on purpose — this is a wiring sample.
 
+import { z } from "zod";
 import { run } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
 import { httpSource } from "@gristmill/adapter-bun";
 import { csvRows } from "@gristmill/parsers";
-import { productSchema } from "./product.ts";
 import { startFixture } from "./fixture.ts";
 
 const ROWS = 1_000_000;
 const BAD = 0.001; // fraction of rows the fixture makes invalid on purpose
 const BATCH_SIZE = 1000;
+
+/**
+ * What the sink receives, and the only thing that decides what a valid row is.
+ *
+ * Zod because it satisfies Standard Schema out of the box — the pipeline never
+ * imports it, it only calls `~standard`, so Valibot, ArkType or TypeBox+Ajv
+ * drop in here unchanged. packages/bench says the choice barely matters: on
+ * JavaScriptCore every compiled validator lands within 2x and validation is a
+ * few percent of a run, so pick the one that reads well.
+ *
+ * No z.coerce and no transforms on purpose. @gristmill/coerce does that below,
+ * because a schema transform is the convenient way to parse money and the slow
+ * one. This only asserts.
+ */
+const productSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  /** Minor units. Never a float — money in a float is a bug waiting for scale. */
+  priceMinor: z.int().positive(),
+  currency: z.string().length(3, "not an ISO 4217 code"),
+  stock: z.int().nonnegative(),
+  /**
+   * A literal union, not a boolean: "preorder" is neither in stock nor out of
+   * it. Rejecting "unknown" is this importer's policy, not the coercer's.
+   */
+  availability: z.enum(["in_stock", "out_of_stock", "preorder", "backorder"]),
+  /** Epoch milliseconds. z.number() already rejects NaN and Infinity in v4. */
+  updatedAt: z.number(),
+});
 
 const fixture = await startFixture();
 const feed =

@@ -284,10 +284,16 @@ of 2100ms — 1%. The slowest option here would add ~160ms to a run where fetch 
 coercion 465ms. Picking a validator to win the per-row loop optimises the cheapest stage in the
 pipeline.
 
-So: the hot-path recommendation above stands only as "any compiled validator is fine". The
-example ships the hand-written one because it is fastest *and* has no dependency, but choose on
+So: the hot-path recommendation above stands only as "any compiled validator is fine". Choose on
 ergonomics, JSON Schema output, or error quality — the throughput difference is invisible from
 outside. Revisit if a schema ever gets deep or heavily unioned, where the gap widens.
+
+The example took that advice and ships Zod v4: the schema is shorter than the hand-written one,
+`Product` is inferred rather than declared twice, and rejects say
+`Too small: expected string to have >=1 characters` instead of `required`. It cost what the
+benchmark predicted — validate went from 48ms to 363ms on a 1M-row run, 1% to 10%, against
+fetch at 1777ms. Swapping it for Valibot, ArkType or TypeBox+Ajv touches the one `z.object`
+call and nothing else, which is the property the Standard Schema port exists to give.
 
 ### Rules for the hot loop
 
