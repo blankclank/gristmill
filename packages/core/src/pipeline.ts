@@ -95,21 +95,45 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
 
   let bytes = 0;
   let lastBytes = 0;
-  const counted = body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, c) {
-        bytes += chunk.byteLength;
-        c.enqueue(chunk);
-      },
-    }),
-  );
+  let fetchWait = 0;
+
+  // A pull source rather than a pipeThrough, so the await below is the real
+  // answer to "we asked for bytes, how long until they arrived". `pull` is not
+  // called while the consumer is busy or full, so backpressure and the flush
+  // window stay out of this number — which is what separates fetch from parse.
+  const source_ = body.getReader();
+  const counted = new ReadableStream<Uint8Array>({
+    async pull(c) {
+      const t = metrics.now();
+      const { done, value } = await source_.read();
+      fetchWait += metrics.now() - t;
+      if (done) return c.close();
+      bytes += value.byteLength;
+      c.enqueue(value);
+    },
+    cancel: (reason) => source_.cancel(reason),
+  });
 
   let batch: Raw[] = [];
   let rowsSeen = 0;
-  let stopParse = metrics.phase("parse");
+  let loopStart = metrics.now();
+  let fetchAtLoopStart = 0;
+
+  /** Close the read window: whatever wasn't waiting for bytes was parsing. */
+  const closeReadWindow = () => {
+    const loopMs = metrics.now() - loopStart;
+    const fetchMs = fetchWait - fetchAtLoopStart;
+    metrics.record("fetch", fetchMs);
+    metrics.record("parse", loopMs - fetchMs);
+  };
+
+  const openReadWindow = () => {
+    loopStart = metrics.now();
+    fetchAtLoopStart = fetchWait;
+  };
 
   const flush = async () => {
-    stopParse();
+    closeReadWindow();
 
     // Normalize and validate are separate timed phases because "where did the
     // run go" is the question the report exists to answer, and coercion and
@@ -145,7 +169,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       log.debug("batch", { rows: batch.length, kept: rows.length, mb: +(bytes / 1e6).toFixed(1) });
     }
     batch = [];
-    stopParse = metrics.phase("parse");
+    openReadWindow();
   };
 
   // Reader loop rather than `for await`: an explicit cancel on failure is what
@@ -159,7 +183,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       if (batch.length >= batchSize) await flush();
     }
     if (batch.length) await flush();
-    else stopParse();
+    else closeReadWindow();
   } catch (err) {
     await reader.cancel().catch(() => {});
     log.error("ingest failed", { err, rows: metrics.report().rows });

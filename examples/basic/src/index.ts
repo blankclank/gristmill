@@ -14,7 +14,7 @@ import { csvRows } from "@gristmill/parsers";
 import { productSchema } from "./product.ts";
 import { startFixture } from "./fixture.ts";
 
-const ROWS = 400_000;
+const ROWS = 1_000_000;
 const BAD = 0.001; // fraction of rows the fixture makes invalid on purpose
 const BATCH_SIZE = 1000;
 
@@ -23,7 +23,9 @@ const feed =
   `${fixture.origin}/feed?rows=${ROWS}&bad=${BAD}` +
   `&fields=id,title,price:priceLocale,currency,stock`;
 
-let stored = 0;
+// "kept", not "stored" — the sink here only counts, and a real sink might
+// publish or forward rather than store. Same word the pipeline's debug line uses.
+let kept = 0;
 
 const report = await run({
   source: httpSource(),
@@ -47,12 +49,12 @@ const report = await run({
   // batch is Product[] — inferred from the schema, not annotated. Stands in for
   // upsertBatch.
   sink(batch) {
-    stored += batch.length;
+    kept += batch.length;
   },
 });
 
 console.log(
-  `\n${report.rows.toLocaleString()} rows read, ${stored.toLocaleString()} stored,` +
+  `\n${report.rows.toLocaleString()} rows read, ${kept.toLocaleString()} kept,` +
     ` ${report.issues.rows} rejected`,
 );
 console.log("why rejected:", report.issues.byPath);

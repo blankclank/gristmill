@@ -288,3 +288,40 @@ test("a schema whose validate is a method keeps its receiver", async () => {
   });
   expect(report.issues.rows).toBe(5); // 5..9 rejected, 0..4 kept
 });
+
+test("fetch and parse are separated — a slow source shows up as fetch", async () => {
+  const text = rowsText(2000);
+  const bytes = new TextEncoder().encode(text);
+
+  // 20ms per chunk of waiting, ~10 chunks. Nothing else in the run is slow, so
+  // if this landed in `parse` the split would be meaningless.
+  const slow: SourceReader = {
+    async stat() {
+      return { size: bytes.byteLength, acceptsRanges: false };
+    },
+    async open() {
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (at >= bytes.byteLength) return c.close();
+          await Bun.sleep(20);
+          c.enqueue(bytes.subarray(at, (at += 4096)));
+        },
+      });
+    },
+  };
+
+  const report = await run({
+    source: slow,
+    ref,
+    parse: lines,
+    quiet: true,
+    sink: () => {},
+  });
+
+  expect(report.phases.fetch!.ms).toBeGreaterThan(100);
+  expect(report.phases.parse!.ms).toBeLessThan(report.phases.fetch!.ms);
+  // Phases still account for the whole run rather than double-counting it.
+  const summed = Object.values(report.phases).reduce((a, p) => a + p.ms, 0);
+  expect(summed).toBeLessThanOrEqual(report.ms + 5);
+});

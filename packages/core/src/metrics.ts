@@ -56,6 +56,14 @@ export function createMetrics(opts: MetricsOptions = {}) {
       };
     },
 
+    /** Add to a phase directly, for time measured somewhere a timer can't wrap. */
+    record(name: Phase, ms: number) {
+      phases[name] = (phases[name] ?? 0) + ms;
+    },
+
+    /** The metrics clock, so callers time against the same one the report uses. */
+    now,
+
     count(name: string, n = 1) {
       counts[name] = (counts[name] ?? 0) + n;
     },
