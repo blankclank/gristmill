@@ -23,8 +23,7 @@ const feed =
   `${fixture.origin}/feed?rows=${ROWS}&bad=${BAD}` +
   `&fields=id,title,price:priceLocale,currency,stock`;
 
-// "kept", not "stored" — the sink here only counts, and a real sink might
-// publish or forward rather than store. Same word the pipeline's debug line uses.
+
 let kept = 0;
 
 const report = await run({
