@@ -144,7 +144,7 @@ registry, each kind supplies its own `bad()`: prices → `n/a`, dates → `not-a
    is unenforceable.
 2. **Every sink would reimplement it.** SQLite, S3, stdout, the test counter — one validation
    stage or four copies.
-3. **Validation is CPU-pure; sinks are I/O.** IDEA.md wants validation movable into a worker.
+3. **Validation is CPU-pure; sinks are I/O.** DESIGN.md wants validation movable into a worker.
    That's only possible while it's a separate, pure stage.
 4. **Reject counts are independent of write success.** A row can be valid and fail to write, or
    invalid and never reach the store. Merging them loses that distinction in the report.
@@ -166,15 +166,15 @@ parameter is `Out[]` by construction — hard constraint #3 enforced by the comp
 by review.
 
 `normalize` is a stage of its own rather than something folded into `parse` so it gets its own
-timed phase; "% time in fetch vs parse vs coerce vs validate vs write" is on IDEA.md's list of
+timed phase; "% time in fetch vs parse vs coerce vs validate vs write" is on DESIGN.md's list of
 things to measure, and a stage nobody times is a stage nobody can profile.
 
-Placement note: `coerce.ts` and `currency.ts` sit flat in `core/src`, not in IDEA.md's
-`core/schema/`. That folder was for a canonical `product.ts` core would own, and this document
-moved schemas to the caller — so nothing schema-shaped will live in core. What these two files
-hold is money parsing and ISO 4217 data, which is value coercion, not schema machinery.
+Placement note: `coerce.ts` and `currency.ts` are their own package, not a `schema/` folder
+inside core. That folder was for a canonical `product.ts` core would own, and this document
+moved schemas to the caller — so nothing schema-shaped lives in core at all. What these two
+files hold is money parsing and ISO 4217 data, which is value coercion, not schema machinery.
 
-Rules carried over from IDEA.md, all of which need enforcing here rather than in the schema:
+Rules carried over from DESIGN.md, all of which need enforcing here rather than in the schema:
 
 - Validate at the **batch boundary**, never inside the parser callback.
 - **Never throw per bad row** — exception construction with a stack trace is orders of
@@ -184,7 +184,7 @@ Rules carried over from IDEA.md, all of which need enforcing here rather than in
 - Coerce by hand in `coerce.ts`, not via schema transforms.
 - Reject counts go through the existing `ctx.count`, so they land in the `Report`.
 
-Port is `StandardSchemaV1` (already decided in IDEA.md): TypeBox+Ajv on the hot path, Zod v4
+Port is `StandardSchemaV1` (already decided in DESIGN.md): TypeBox+Ajv on the hot path, Zod v4
 for job envelopes. Benchmark on Bun before committing — those validators get their speed from
 `new Function`, and the published numbers are all V8.
 
@@ -227,3 +227,19 @@ schema per (format, tenant) mapping their raw shape onto ours.
 2. `coerce.ts` against the price kinds — the fixture now generates the exact inputs it must handle.
 3. Validation stage + TypeBox schema, benchmarked on Bun (thread 2).
 4. XML parser + nesting/repetition in fixtures (thread 1 phase 2 + thread 3) together.
+
+## After that
+
+The longer arc, in rough dependency order. Each is a phase, not a sprint.
+
+5. SQLite sink + row-hash idempotency. Until this lands, "flat memory" is only proven to
+   stdout — prove it again on a generated 5 GB file with a real writer applying backpressure.
+6. `SourceReader` S3 adapter. Ranged reads + checkpoint/resume. The port already takes a range;
+   nothing persists a cursor yet.
+7. `JobIngress` port + one queue adapter. Heartbeat, retry, DLQ.
+8. JSONL parser, behind the same interface as CSV and XML.
+9. Kafka adapter. Pause/resume, offset commit on completion.
+10. `Bun.serve` + SSE + minimal frontend, as an `EventPublisher` subscriber — not wired into
+    the pipeline, just another subscriber.
+11. Node adapter set. Benchmark both runtimes on identical input.
+12. Workers, if and only if profiling says the main thread is saturated.

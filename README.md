@@ -1,0 +1,50 @@
+# gristmill
+
+**Bulk feed ingestion.** Streams large product feeds (CSV, XML, JSONL) out of object storage
+and grinds them into a normalised store in bounded memory — a 40 GB file runs at the same RSS
+as a 40 MB one. Memory is a function of batch size, not file size.
+
+Written in Bun. Every runtime-specific call sits behind a port, so the core runs on Node with a
+different adapter set. No `Bun.*` outside `packages/adapter-bun/`.
+
+- [DESIGN.md](DESIGN.md) — constraints, the port boundaries, and why each dependency was picked.
+- [PLAN.md](PLAN.md) — what is being built next.
+
+## Layout
+
+```
+packages/
+  core/          @gristmill/core          pipeline, ports, batching, validation — zero runtime imports
+  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV today
+  coerce/        @gristmill/coerce        "12,99 zł" -> 1299, plus ISO 4217 data
+  adapter-bun/   @gristmill/adapter-bun   Bun-backed ports. HTTP SourceReader today
+  fixtures/      @gristmill/fixtures      feed generator + throttling HTTP server
+examples/
+  basic/         end-to-end run against the fixture server
+```
+
+Later: `adapter-node/` (the benchmark target), `examples/s3-kafka`.
+
+## Use
+
+```sh
+bun install
+bun test
+bun run typecheck
+bun run example        # fetch a generated feed, parse it, print counts
+```
+
+## Fixture server
+
+Generates feeds on demand instead of checking multi-gigabyte files into git, and can misbehave
+on request — throttle, stall, truncate mid-stream, or emit rows that fail validation.
+
+```sh
+bun run fixtures                       # http://localhost:8787
+curl localhost:8787/                   # full param reference
+curl 'localhost:8787/feed?rows=1000000&format=xml&bps=2000000&bad=0.001'
+```
+
+Same params always produce byte-identical output, and a field's value depends only on its own
+name and the row index — so byte ranges stay reproducible and adding a field never shifts the
+others.

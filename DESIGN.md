@@ -1,8 +1,11 @@
-# Penstock — bulk feed ingestion
+# Design — bulk feed ingestion
 
 *A penstock is the pressurised pipe that carries water from a reservoir into a turbine. It
 controls the flow rate so the machine downstream isn't destroyed by the head of water above it.
 That is this project.*
+
+*Why things are the way they are. Package layout lives in [README.md](README.md); what gets
+built next lives in [PLAN.md](PLAN.md).*
 
 **Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a worker
 that runs continuously, pulls feeds from object storage, and grinds them into a normalised store.
@@ -25,29 +28,6 @@ different adapter set. No `Bun.*` call appears outside `src/adapters/bun/`.
    cron. The pipeline must not know or care which.
 
 Explicit non-goal: heroic recovery of malformed XML. Reject, count, move on.
-
----
-
-## Architecture
-
-```
-src/
-  core/                  # zero runtime imports. no Bun, no node:*
-    pipeline.ts          # source -> parse -> validate -> normalize -> sink
-    batcher.ts           # N rows or M ms, whichever first
-    job.ts               # the job envelope + its schema
-    checkpoint.ts        # byte offset / row cursor for resume
-    schema/
-      product.ts         # canonical schema + inferred type
-      coerce.ts          # "12,99 zł" -> 1299 (hand-written, hot path)
-    ports.ts             # interfaces only
-  adapters/
-    bun/                 # Bun.s3, Bun.file, bun:sqlite, Bun.serve, Worker
-    node/                # @aws-sdk, node:fs, node:sqlite, node:http, worker_threads
-    ingress/             # http, sqs, kafka, redis-stream, cron
-  parsers/               # csv.ts, xml.ts, jsonl.ts — ReadableStream in, rows out
-  app/                   # wiring: picks an adapter set at startup
-```
 
 ---
 
@@ -319,18 +299,6 @@ Print at the end of every job:
 - % time in fetch vs parse vs validate vs write
 - redelivery rate and DLQ depth (the upstream health signal)
 - Bun vs Node on identical input — the port design makes this a one-flag comparison
-
-## Phases
-
-1. Local CSV -> validate -> stdout counts. Prove flat memory on a generated 5 GB file.
-2. SQLite sink + batching + row-hash idempotency.
-3. `SourceReader` port + S3 adapter. Ranged reads + checkpoint/resume.
-4. `JobIngress` port + one queue adapter. Heartbeat, retry, DLQ.
-5. XML (SAX) and JSONL behind the same parser interface.
-6. Kafka adapter. Pause/resume, offset commit on completion.
-7. `Bun.serve` + SSE + minimal frontend, as an `EventPublisher` subscriber.
-8. Node adapter set. Benchmark both.
-9. Workers, if and only if profiling says the main thread is saturated.
 
 ---
 

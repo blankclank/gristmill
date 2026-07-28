@@ -1,4 +1,4 @@
-// What IDEA.md says to print at the end of every job: rows/sec, MB/sec, peak
+// What DESIGN.md says to print at the end of every job: rows/sec, MB/sec, peak
 // RSS, time-to-first-row, and where the time actually went.
 
 import type { Fields, Logger } from "./logger.ts";
@@ -24,7 +24,7 @@ const rss = () =>
 
 export type MetricsOptions = {
   now?: () => number;
-  /** Emit a progress line at most this often. IDEA.md: ~10/sec is plenty. */
+  /** Emit a progress line at most this often. DESIGN.md: ~10/sec is plenty. */
   progressEveryMs?: number;
   logger?: Logger;
 };
