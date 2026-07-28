@@ -1,6 +1,8 @@
 // The field vocabulary. Every kind is pure over (row context, per-field rng),
 // so a field's value never depends on which other fields were selected.
 
+import { exponentOf, symbolOf } from "@gristmill/coerce";
+
 export type Row = Record<string, string>;
 
 /**
@@ -29,15 +31,20 @@ export type RowCtx = {
   vatRate: number;
 };
 
-type Locale = Omit<RowCtx, "index" | "brand" | "adjective" | "noun">;
+type Locale = Omit<RowCtx, "index" | "brand" | "adjective" | "noun" | "symbol" | "decimals">;
 
+/**
+ * Country -> how that country writes money. `symbol` and `decimals` are not
+ * here: those are facts about the currency, and they come from @gristmill/coerce
+ * so the generator and the coercer can't drift apart.
+ */
 const LOCALES: Locale[] = [
-  { country: "PL", country3: "POL", countryName: "Poland", currency: "PLN", symbol: "zł", symbolAfter: true, decimalSep: ",", groupSep: " ", decimals: 2, locale: "pl-PL", language: "pl", vatRate: 0.23 },
-  { country: "DE", country3: "DEU", countryName: "Germany", currency: "EUR", symbol: "€", symbolAfter: true, decimalSep: ",", groupSep: ".", decimals: 2, locale: "de-DE", language: "de", vatRate: 0.19 },
-  { country: "FR", country3: "FRA", countryName: "France", currency: "EUR", symbol: "€", symbolAfter: true, decimalSep: ",", groupSep: " ", decimals: 2, locale: "fr-FR", language: "fr", vatRate: 0.2 },
-  { country: "US", country3: "USA", countryName: "United States", currency: "USD", symbol: "$", symbolAfter: false, decimalSep: ".", groupSep: ",", decimals: 2, locale: "en-US", language: "en", vatRate: 0 },
-  { country: "GB", country3: "GBR", countryName: "United Kingdom", currency: "GBP", symbol: "£", symbolAfter: false, decimalSep: ".", groupSep: ",", decimals: 2, locale: "en-GB", language: "en", vatRate: 0.2 },
-  { country: "JP", country3: "JPN", countryName: "Japan", currency: "JPY", symbol: "¥", symbolAfter: false, decimalSep: ".", groupSep: ",", decimals: 0, locale: "ja-JP", language: "ja", vatRate: 0.1 },
+  { country: "PL", country3: "POL", countryName: "Poland", currency: "PLN", symbolAfter: true, decimalSep: ",", groupSep: " ", locale: "pl-PL", language: "pl", vatRate: 0.23 },
+  { country: "DE", country3: "DEU", countryName: "Germany", currency: "EUR", symbolAfter: true, decimalSep: ",", groupSep: ".", locale: "de-DE", language: "de", vatRate: 0.19 },
+  { country: "FR", country3: "FRA", countryName: "France", currency: "EUR", symbolAfter: true, decimalSep: ",", groupSep: " ", locale: "fr-FR", language: "fr", vatRate: 0.2 },
+  { country: "US", country3: "USA", countryName: "United States", currency: "USD", symbolAfter: false, decimalSep: ".", groupSep: ",", locale: "en-US", language: "en", vatRate: 0 },
+  { country: "GB", country3: "GBR", countryName: "United Kingdom", currency: "GBP", symbolAfter: false, decimalSep: ".", groupSep: ",", locale: "en-GB", language: "en", vatRate: 0.2 },
+  { country: "JP", country3: "JPN", countryName: "Japan", currency: "JPY", symbolAfter: false, decimalSep: ".", groupSep: ",", locale: "ja-JP", language: "ja", vatRate: 0.1 },
 ];
 
 const BRANDS = ["Acme", "Globex", "Initech", "Umbrella", "Soylent", "Hooli", "Vehement", "Massive Dynamic"];
@@ -77,12 +84,15 @@ const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs
 export function rowCtx(index: number, seed: number): RowCtx {
   // Seeded by the row alone — the field list must not move the country.
   const r = rng(Math.imul(seed, 0x9e3779b1) ^ index);
+  const locale = pick(r, LOCALES);
   return {
     index,
     brand: pick(r, BRANDS),
     adjective: pick(r, ADJECTIVES),
     noun: pick(r, NOUNS),
-    ...pick(r, LOCALES),
+    ...locale,
+    symbol: symbolOf(locale.currency) ?? locale.currency,
+    decimals: exponentOf(locale.currency),
   };
 }
 

@@ -29,6 +29,10 @@
         "@gristmill/fixtures": "workspace:*",
       },
     },
+    "packages/coerce": {
+      "name": "@gristmill/coerce",
+      "version": "0.0.0",
+    },
     "packages/core": {
       "name": "@gristmill/core",
       "version": "0.0.0",
@@ -39,12 +43,14 @@
       "bin": {
         "gristmill-fixtures": "./src/server.ts",
       },
+      "dependencies": {
+        "@gristmill/coerce": "workspace:*",
+      },
     },
     "packages/parsers": {
       "name": "@gristmill/parsers",
       "version": "0.0.0",
       "dependencies": {
-        "@gristmill/core": "workspace:*",
         "csv-parse": "^7.0.1",
       },
       "devDependencies": {
@@ -54,6 +60,8 @@
   },
   "packages": {
     "@gristmill/adapter-bun": ["@gristmill/adapter-bun@workspace:packages/adapter-bun"],
+
+    "@gristmill/coerce": ["@gristmill/coerce@workspace:packages/coerce"],
 
     "@gristmill/core": ["@gristmill/core@workspace:packages/core"],
 

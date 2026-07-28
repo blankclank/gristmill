@@ -8,6 +8,7 @@
     "./server": "./src/server.ts"
   },
   "bin": { "gristmill-fixtures": "./src/server.ts" },
+  "dependencies": { "@gristmill/coerce": "workspace:*" },
   "scripts": {
     "serve": "bun run src/server.ts",
     "test": "bun test"

@@ -149,18 +149,30 @@ registry, each kind supplies its own `bad()`: prices → `n/a`, dates → `not-a
 4. **Reject counts are independent of write success.** A row can be valid and fail to write, or
    invalid and never reach the store. Merging them loses that distinction in the report.
 
-Shape:
+Shape — two inference points, one per seam:
 
 ```ts
-run({
-  source, ref, parse,
-  coerce?: (raw: Raw) => Raw,              // "12,99 zł" -> 1299, hand-written, hot path
-  validate?: StandardSchemaV1<Raw, Out>,   // compiled, at the batch boundary
-  sink: (batch: Out[], ctx: Ctx) => void | Promise<void>,
+run<Raw, Out = Raw>({
+  source, ref,
+  parse:      (bytes, ctx) => ReadableStream<Raw>,  // Raw comes from the parser
+  normalize?: (raw: Raw) => unknown,                // "12,99 zł" -> 1299, hand-written
+  schema?:    StandardSchemaV1<unknown, Out>,       // Out comes from the schema
+  sink:       (batch: Out[], ctx: Ctx) => void | Promise<void>,
 })
 ```
 
-`run<Raw, Out = Raw>` — with no validator, `Out` is `Raw` and today's behaviour is unchanged.
+With no schema, `Out` is `Raw` and today's behaviour is unchanged. With one, the sink's
+parameter is `Out[]` by construction — hard constraint #3 enforced by the compiler instead of
+by review.
+
+`normalize` is a stage of its own rather than something folded into `parse` so it gets its own
+timed phase; "% time in fetch vs parse vs coerce vs validate vs write" is on IDEA.md's list of
+things to measure, and a stage nobody times is a stage nobody can profile.
+
+Placement note: `coerce.ts` and `currency.ts` sit flat in `core/src`, not in IDEA.md's
+`core/schema/`. That folder was for a canonical `product.ts` core would own, and this document
+moved schemas to the caller — so nothing schema-shaped will live in core. What these two files
+hold is money parsing and ISO 4217 data, which is value coercion, not schema machinery.
 
 Rules carried over from IDEA.md, all of which need enforcing here rather than in the schema:
 

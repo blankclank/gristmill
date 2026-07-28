@@ -7,7 +7,8 @@
  * went 48ms -> 2738ms and peak RSS 183MB -> 753MB on an identical 400k feed.
  */
 export async function startFixture(): Promise<{ origin: string; kill: () => void }> {
-  const server = new URL("../../../packages/fixtures/src/server.ts", import.meta.url).pathname;
+  // Resolved through the workspace, not by counting ../ up to the repo root.
+  const server = Bun.resolveSync("@gristmill/fixtures/server", import.meta.dir);
   const port = 8000 + Math.floor(Math.random() * 1000);
   const origin = `http://localhost:${port}`;
 
