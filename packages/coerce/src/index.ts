@@ -4,4 +4,7 @@
 // a row's strings into numbers.
 
 export { coerceMoney, type Money } from "./money.ts";
+export { coerceInt } from "./number.ts";
+export { coerceStock, type StockStatus } from "./stock.ts";
+export { coerceDate } from "./date.ts";
 export { exponentOf, symbolOf, SYMBOLS } from "./currency.ts";

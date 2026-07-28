@@ -54,6 +54,12 @@ const ADJECTIVES = ["Heavy-Duty", 'Pro "Series"', "Compact, Foldable", "Titanium
 const COLORS = ["Black", "Racing Green", "Off-White", "Steel", "Oxblood"];
 const SIZES = ["XS", "S", "M", "L", "XL", "One Size"];
 const AVAILABILITY = ["in_stock", "out_of_stock", "preorder", "backorder"];
+/** The same four states as an affiliate network actually sends them. */
+const AVAILABILITY_WORDS = [
+  "In Stock", "out of stock", "AVAILABLE", "sold out", "Pre-Order", "back-order",
+  "Ikke på lager", "på lager", "auf Lager", "ausverkauft", "dostępny", "en stock",
+];
+const AVAILABILITY_YES_NO = ["yes", "no", "ja", "nej", "true", "false", "1", "0"];
 const CONDITIONS = ["new", "refurbished", "used"];
 const GENDERS = ["male", "female", "unisex"];
 const AGE_GROUPS = ["newborn", "infant", "toddler", "kids", "adult"];
@@ -189,6 +195,23 @@ export const KINDS = {
 
   // enum
   availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: () => "maybe" },
+  /** yes/no/ja/nej/1/0 — how half the networks express the same field. */
+  availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: () => "maybe" },
+  /**
+   * A different spelling, language and casing every row, plus bare quantities.
+   * The torture case for coerceStock, the way priceMessy is for coerceMoney.
+   */
+  availabilityMessy: {
+    gen: ({ rand }) => {
+      const r = rand();
+      if (r >= 0.2) return pick(rand, AVAILABILITY_WORDS);
+      // A quantity, grouped half the time: a merchant with 1 234 units in stock
+      // is the case a coercer reading bare digits only gets wrong.
+      const qty = String(Math.floor(rand() * 5000));
+      return r < 0.1 ? qty : qty.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    },
+    bad: () => "maybe",
+  },
   condition: { gen: ({ rand }) => pick(rand, CONDITIONS), bad: () => "mint" },
   gender: { gen: ({ rand }) => pick(rand, GENDERS), bad: () => "yes" },
   ageGroup: { gen: ({ rand }) => pick(rand, AGE_GROUPS), bad: () => "old" },
@@ -202,6 +225,15 @@ export const KINDS = {
   updatedAt: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 1000).toISOString(), bad: () => "not-a-date" },
   updatedAtEpoch: { gen: ({ ctx }) => String(1_750_000_000 + ctx.index), bad: () => "yesterday" },
   availabilityDate: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 86_400_000).toISOString(), bad: () => "soon" },
+  /** Merchant Center window: "start / end", offset zones, no seconds. */
+  availabilityDateRange: {
+    gen: ({ ctx }) => {
+      // "2025-06-15T15:06" — minutes, no seconds, then a compact offset.
+      const at = (d: number) => `${new Date(1_750_000_000_000 + d).toISOString().slice(0, 16)}+0100`;
+      return `${at(ctx.index * 86_400_000)} / ${at((ctx.index + 7) * 86_400_000)}`;
+    },
+    bad: () => "soon / later",
+  },
 } satisfies Record<string, KindDef>;
 
 export type Kind = Extract<keyof typeof KINDS, string>;

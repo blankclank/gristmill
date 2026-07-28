@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { StockStatus } from "@gristmill/coerce";
 
 /** What the sink receives. Nothing optional: coercion already happened. */
 export type Product = {
@@ -8,6 +9,13 @@ export type Product = {
   priceMinor: number;
   currency: string;
   stock: number;
+  /**
+   * A literal union, not a boolean: "preorder" is neither in stock nor out of
+   * it, and a feed that omitted the column ("unknown") is not one that said no.
+   */
+  availability: StockStatus;
+  /** Epoch milliseconds. */
+  updatedAt: number;
 };
 
 /**
@@ -38,6 +46,14 @@ export const productSchema: StandardSchemaV1<unknown, Product> = {
         issues.push({ message: "not an ISO 4217 code", path: ["currency"] });
       }
       if (!Number.isInteger(row.stock)) issues.push({ message: "not an integer", path: ["stock"] });
+      // coerceStock always answers, so this rejects a row whose availability
+      // column was absent or said something nobody recognises.
+      if (!row.availability || row.availability === "unknown") {
+        issues.push({ message: "unknown availability", path: ["availability"] });
+      }
+      if (!Number.isFinite(row.updatedAt)) {
+        issues.push({ message: "unparseable date", path: ["updatedAt"] });
+      }
 
       // Returned, never thrown: one bad row must not cost a stack trace.
       return issues.length ? { issues } : { value: row as Product };

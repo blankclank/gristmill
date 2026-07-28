@@ -16,7 +16,7 @@ different adapter set. No `Bun.*` outside `packages/adapter-bun/`.
 packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — zero runtime imports
   parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV today
-  coerce/        @gristmill/coerce        "12,99 zł" -> 1299, plus ISO 4217 data
+  coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   adapter-bun/   @gristmill/adapter-bun   Bun-backed ports. HTTP SourceReader today
   fixtures/      @gristmill/fixtures      feed generator + throttling HTTP server
   bench/         @gristmill/bench         measurements that settle a design question
