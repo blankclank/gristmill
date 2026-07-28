@@ -1,9 +1,11 @@
 import { serializer, type FormatName } from "./formats.ts";
-import { product } from "./rows.ts";
+import { defaultSchema, makeRow, type Schema } from "./schema.ts";
 
 export type FeedOptions = {
   format?: FormatName;
   delimiter?: string;
+  /** Field list. Defaults to the legacy 13-column product shape. */
+  schema?: Schema;
   /** Row count. Ignored when `bytes` is set. */
   rows?: number;
   /** Produce exactly this many bytes. Wins over `rows`. Last row may be torn. */
@@ -50,10 +52,10 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   const {
     format = "csv", delimiter, rows = 1000, bytes, from = 0, seed = 1,
     bad = 0, broken = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
-    byteStart = 0, byteEnd,
+    byteStart = 0, byteEnd, schema = defaultSchema(),
   } = opts;
 
-  const s = serializer(format, delimiter);
+  const s = serializer(format, schema, delimiter);
   let index = from;
   let emitted = 0;
   let produced = 0; // absolute bytes generated, before windowing
@@ -95,12 +97,9 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
       for (;;) {
         while (pendingBytes < chunk && !done) {
           if (more()) {
-            const p = product(index, seed);
-            const write =
-              defective(index, broken, 0x1f83d9ab) ? s.brokenRow
-              : defective(index, bad, 0x9e3779b9) ? s.badRow
-              : s.row;
-            push(write(p, emitted));
+            const isBroken = defective(index, broken, 0x1f83d9ab);
+            const row = makeRow(schema, index, seed, defective(index, bad, 0x9e3779b9));
+            push((isBroken ? s.brokenRow : s.row)(row, emitted));
             index++;
             emitted++;
           } else {
@@ -144,9 +143,4 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
       }
     },
   });
-}
-
-/** Whole feed as a string. Test/inspection only — never on a real ingest path. */
-export async function feedText(opts: FeedOptions = {}): Promise<string> {
-  return new Response(feed(opts)).text();
 }

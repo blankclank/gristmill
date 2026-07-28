@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { feed, feedText } from "./stream.ts";
+import { feed } from "./stream.ts";
+import { feedText } from "./testing.ts";
 import { handle } from "./server.ts";
-import { COLUMNS } from "./rows.ts";
+import { defaultSchema } from "./schema.ts";
+
+const COLUMNS = defaultSchema().map((f) => f.name);
 
 test("csv: header + row count, deterministic", async () => {
   const a = await feedText({ rows: 50 });
@@ -41,8 +44,11 @@ test("bytes target and chunk size", async () => {
 test("bad rows fail validation but keep the document parseable", async () => {
   const jsonl = (await feedText({ rows: 500, bad: 0.2, format: "jsonl" })).trimEnd().split("\n");
   const parsed = jsonl.map((l) => JSON.parse(l)); // every line still valid JSON
-  const invalid = parsed.filter((p) => p.price === null).length;
+  // Each kind supplies its own bad value: prices "n/a", numerics "TWO", dates "not-a-date".
+  const invalid = parsed.filter((p) => p.price === "n/a").length;
   expect(invalid).toBeGreaterThan(50);
+  expect(parsed.filter((p) => p.stock === "TWO").length).toBe(invalid);
+  expect(parsed.filter((p) => p.updatedAt === "not-a-date").length).toBe(invalid);
   expect(invalid).toBeLessThan(450);
 
   const json = JSON.parse(await feedText({ rows: 500, bad: 0.2, format: "json" }));

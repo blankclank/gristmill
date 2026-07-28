@@ -1,4 +1,5 @@
-import { COLUMNS, type Product } from "./rows.ts";
+import type { Row } from "./fields.ts";
+import type { Schema } from "./schema.ts";
 
 export type FormatName = "csv" | "tsv" | "psv" | "dsv" | "jsonl" | "json" | "xml";
 
@@ -6,23 +7,22 @@ export type Serializer = {
   contentType: string;
   ext: string;
   head?: () => string;
-  row: (p: Product, index: number) => string;
+  row: (row: Row, index: number) => string;
   tail?: () => string;
-  /**
-   * Invalid row, valid document. Missing/garbage fields — the parser yields it,
-   * validation rejects it, the run continues. This is what real feeds look like.
-   */
-  badRow: (p: Product, index: number) => string;
   /**
    * Structurally corrupt: unclosed tag, unterminated quote. Poisons everything
    * after it. Exercises the fatal-parse path, not the per-row reject path.
+   *
+   * Invalid-but-well-formed rows are not here — those come from the field
+   * registry's bad() values and render through `row` like anything else.
    */
-  brokenRow: (p: Product, index: number) => string;
+  brokenRow: (row: Row, index: number) => string;
 };
 
-const values = (p: Product) => COLUMNS.map((c) => p[c]);
+const first = (row: Row) => Object.values(row)[0] ?? "";
 
-function dsv(delimiter: string, contentType: string, ext: string): Serializer {
+function dsv(schema: Schema, delimiter: string, contentType: string, ext: string): Serializer {
+  const names = schema.map((f) => f.name);
   const q = (v: string) =>
     v.includes(delimiter) || v.includes('"') || v.includes("\n") || v.includes("\r")
       ? `"${v.replaceAll('"', '""')}"`
@@ -30,72 +30,61 @@ function dsv(delimiter: string, contentType: string, ext: string): Serializer {
   return {
     contentType,
     ext,
-    head: () => COLUMNS.join(delimiter) + "\n",
-    row: (p) => values(p).map(q).join(delimiter) + "\n",
-    // Right shape, wrong values — what a real feed defect looks like. Full width,
-    // so the garbage lands in the columns it claims to be in.
-    badRow: (p) =>
-      COLUMNS.map((c) =>
-        c === "price" ? "n/a" : c === "stock" ? "TWO" : c === "ean" ? "" : q(p[c]),
-      ).join(delimiter) + "\n",
+    head: () => names.join(delimiter) + "\n",
+    row: (row) => names.map((n) => q(row[n] ?? "")).join(delimiter) + "\n",
     // Unterminated quote — swallows every following line.
-    brokenRow: (p) => `${p.id}${delimiter}"broken${delimiter}${p.title}\n`,
+    brokenRow: (row) => `${first(row)}${delimiter}"broken${delimiter}oops\n`,
   };
 }
 
 const xmlEscape = (v: string) =>
   v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-const SERIALIZERS: Record<Exclude<FormatName, "dsv">, Serializer> = {
-  csv: dsv(",", "text/csv; charset=utf-8", "csv"),
-  tsv: dsv("\t", "text/tab-separated-values; charset=utf-8", "tsv"),
-  psv: dsv("|", "text/plain; charset=utf-8", "psv"),
+export function serializer(format: FormatName, schema: Schema, delimiter?: string): Serializer {
+  switch (format) {
+    case "csv":
+      return dsv(schema, delimiter ?? ",", "text/csv; charset=utf-8", "csv");
+    case "tsv":
+      return dsv(schema, delimiter ?? "\t", "text/tab-separated-values; charset=utf-8", "tsv");
+    case "psv":
+      return dsv(schema, delimiter ?? "|", "text/plain; charset=utf-8", "psv");
+    case "dsv":
+      if (!delimiter) throw new Error("format=dsv requires a delimiter");
+      return dsv(schema, delimiter, "text/plain; charset=utf-8", "dsv");
 
-  jsonl: {
-    contentType: "application/x-ndjson; charset=utf-8",
-    ext: "jsonl",
-    row: (p) => JSON.stringify(p) + "\n",
-    badRow: (p) => JSON.stringify({ id: p.id, price: null, stock: "many" }) + "\n",
-    brokenRow: (p) => `{"id":"${p.id}","price":}\n`,
-  },
+    case "jsonl":
+      return {
+        contentType: "application/x-ndjson; charset=utf-8",
+        ext: "jsonl",
+        row: (row) => JSON.stringify(row) + "\n",
+        brokenRow: (row) => `{"id":"${first(row)}","price":}\n`,
+      };
 
-  json: {
-    contentType: "application/json; charset=utf-8",
-    ext: "json",
-    head: () => '{"items":[',
-    row: (p, i) => (i === 0 ? "" : ",") + JSON.stringify(p),
-    tail: () => "]}",
-    badRow: (p, i) => (i === 0 ? "" : ",") + JSON.stringify({ id: p.id, price: null, stock: "many" }),
-    brokenRow: (p, i) => (i === 0 ? "" : ",") + `{"id":"${p.id}",}`,
-  },
+    case "json":
+      return {
+        contentType: "application/json; charset=utf-8",
+        ext: "json",
+        head: () => '{"items":[',
+        row: (row, i) => (i === 0 ? "" : ",") + JSON.stringify(row),
+        tail: () => "]}",
+        brokenRow: (row, i) => (i === 0 ? "" : ",") + `{"id":"${first(row)}",}`,
+      };
 
-  xml: {
-    contentType: "application/xml; charset=utf-8",
-    ext: "xml",
-    head: () => '<?xml version="1.0" encoding="UTF-8"?>\n<feed>\n',
-    row: (p) =>
-      "  <item>" +
-      COLUMNS.map((c) => `<${c}>${xmlEscape(p[c])}</${c}>`).join("") +
-      "</item>\n",
-    tail: () => "</feed>\n",
-    // Well-formed <item>, garbage content. Document still parses end to end.
-    badRow: (p) =>
-      `  <item><id>${p.id}</id><price>n/a</price><stock>TWO</stock></item>\n`,
-    // Unclosed <item> — every later element nests inside it and </feed> mismatches.
-    brokenRow: (p) => `  <item><id>${p.id}</id><title>${xmlEscape(p.title)}\n`,
-  },
-};
-
-export function serializer(format: FormatName, delimiter?: string): Serializer {
-  if (format === "dsv") {
-    if (!delimiter) throw new Error("format=dsv requires a delimiter");
-    return dsv(delimiter, "text/plain; charset=utf-8", "dsv");
+    case "xml":
+      return {
+        contentType: "application/xml; charset=utf-8",
+        ext: "xml",
+        head: () => '<?xml version="1.0" encoding="UTF-8"?>\n<feed>\n',
+        row: (row) =>
+          "  <item>" +
+          Object.entries(row).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join("") +
+          "</item>\n",
+        tail: () => "</feed>\n",
+        // Unclosed <item>: every later element nests inside it, </feed> mismatches.
+        brokenRow: (row) => `  <item><id>${xmlEscape(first(row))}</id><title>dangling\n`,
+      };
   }
-  const s = SERIALIZERS[format];
-  if (!s) throw new Error(`unknown format: ${format}`);
-  return delimiter && (format === "csv" || format === "tsv" || format === "psv")
-    ? dsv(delimiter, s.contentType, s.ext)
-    : s;
+  throw new Error(`unknown format: ${format}`);
 }
 
-export const FORMATS = Object.keys(SERIALIZERS).concat("dsv") as FormatName[];
+export const FORMATS: FormatName[] = ["csv", "tsv", "psv", "dsv", "jsonl", "json", "xml"];

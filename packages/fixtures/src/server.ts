@@ -1,11 +1,18 @@
 #!/usr/bin/env bun
 import { feed, type FeedOptions } from "./stream.ts";
 import { serializer, FORMATS, type FormatName } from "./formats.ts";
+import { defaultSchema, isPreset, parseFields, PRESETS } from "./schema.ts";
+import { KIND_NAMES } from "./fields.ts";
 
 const USAGE = `gristmill fixture feed server
 
 GET /feed?<params>          stream a generated feed
 GET /                       this help
+
+  fields=id,title,priceIso    the row shape. Entry syntax: [name:]kind
+                              e.g. fields=sku:id,net:priceDot,gross:priceComma
+  preset=${Object.keys(PRESETS).join("|")}
+                              a named field list (default: legacy)
 
   format=${FORMATS.join("|")}   (default csv)
   delimiter=;                 override/define the delimiter (required for dsv)
@@ -28,14 +35,34 @@ GET /                       this help
   status=500                  force an HTTP status, empty body
 
 Same params always produce byte-identical output (except throttling/timing).
+A field's value depends only on its own name and the row index, so adding or
+removing a field never shifts what the others generate.
+
+field kinds:
+${KIND_NAMES.join(" ")}
+
+countryCode, currency, locale and every price* kind read the same per-row
+context, so they always agree with each other. JP is in the pool on purpose:
+zero decimal places is where naive price coercion breaks.
 `;
 
 const num = (v: string | null) => (v === null || v === "" ? undefined : Number(v));
+
+function schemaFrom(q: URLSearchParams) {
+  const fields = q.get("fields");
+  if (fields) return parseFields(fields);
+
+  const preset = q.get("preset");
+  if (!preset) return defaultSchema();
+  if (!isPreset(preset)) throw new Error(`unknown preset: ${preset}`);
+  return parseFields(PRESETS[preset]);
+}
 
 function options(q: URLSearchParams): FeedOptions {
   return {
     format: (q.get("format") ?? "csv") as FormatName,
     delimiter: q.get("delimiter") ?? undefined,
+    schema: schemaFrom(q),
     rows: num(q.get("rows")),
     bytes: num(q.get("bytes")),
     from: num(q.get("from")),
@@ -62,7 +89,7 @@ export function handle(req: Request): Response {
   let s: ReturnType<typeof serializer>;
   try {
     opts = options(q);
-    s = serializer(opts.format ?? "csv", opts.delimiter);
+    s = serializer(opts.format ?? "csv", opts.schema ?? defaultSchema(), opts.delimiter);
   } catch (e) {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }
