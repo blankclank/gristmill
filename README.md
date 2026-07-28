@@ -19,6 +19,7 @@ packages/
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, plus ISO 4217 data
   adapter-bun/   @gristmill/adapter-bun   Bun-backed ports. HTTP SourceReader today
   fixtures/      @gristmill/fixtures      feed generator + throttling HTTP server
+  bench/         @gristmill/bench         measurements that settle a design question
 examples/
   basic/         end-to-end run against the fixture server
 ```
@@ -31,7 +32,8 @@ Later: `adapter-node/` (the benchmark target), `examples/s3-kafka`.
 bun install
 bun test
 bun run typecheck
-bun run example        # fetch a generated feed, parse it, print counts
+bun run example          # fetch a generated feed, parse it, print counts
+bun run bench:validators # Standard Schema implementations on JavaScriptCore
 ```
 
 ## Fixture server

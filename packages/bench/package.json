@@ -1,0 +1,16 @@
+{
+  "name": "@gristmill/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "validators": "bun run src/validators.ts" },
+  "dependencies": {
+    "@gristmill/coerce": "workspace:*",
+    "@gristmill/fixtures": "workspace:*",
+    "@standard-schema/spec": "^1.1.0",
+    "@sinclair/typebox": "^0.34.52",
+    "ajv": "^8.20.0",
+    "arktype": "^2.2.3",
+    "zod": "^4.4.3"
+  }
+}

@@ -253,14 +253,41 @@ export type Row<S> = StandardSchemaV1.InferOutput<S>;   // types flow from the s
 - **Cold path (job envelopes, config, HTTP bodies):** Zod v4. Ergonomics win where throughput
   is irrelevant, and both satisfy the same port.
 
-### Caveat to test early
+### Measured on Bun — the caveat was worth testing
 
-AJV, TypeBox, and Zod v4 all get their speed from runtime codegen (`new Function` / `eval`),
-and those benchmarks are measured on Node/V8. **Bun runs JavaScriptCore, which optimises
-generated code differently** — there are documented cases of Bun trailing Node on tight
-synthetic logic loops. Benchmark the chosen validator *on Bun* against a real feed before
-committing. If JIT'd validators underperform on JSC, Typia (build-time AOT, no eval) or a
-hand-written validator sidesteps it entirely.
+AJV, TypeBox and Zod v4 all get their speed from runtime codegen (`new Function` / `eval`), and
+every published number above is from Node/V8. Bun runs JavaScriptCore. `bun run bench:validators`
+(`packages/bench`) runs all four against real generated feed rows, 1-in-1000 invalid:
+
+```
+200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore)
+
+validator        rows/sec    vs fastest
+hand-written     16-21M           1.00x
+ArkType          11-13M      1.4 - 1.7x
+TypeBox + Ajv     8-9M       2.0 - 2.3x
+Zod v4            3.1M       5.4 - 6.6x
+```
+
+Ranges, not points: absolute throughput moved ~25% between back-to-back runs on an otherwise
+idle machine, so anything tighter than "these are the bands" would be reading noise. The
+ordering was stable across runs. All four accept exactly the same 199,800 rows, so this
+compares like with like.
+
+Two of the imported claims do not survive the move to JSC. **ArkType beats TypeBox+Ajv by
+~1.4x here, rather than trailing it by 1.5x** — the ordering inverts. And TypeBox+Ajv leads
+Zod v4 by under 3x, not the ~20x reported on V8; Zod v4's JIT closes most of that gap on
+JavaScriptCore.
+
+**The decision this actually forces: it doesn't matter.** On a 1M-row run, validation is 28ms
+of 2100ms — 1%. The slowest option here would add ~160ms to a run where fetch costs 1220ms and
+coercion 465ms. Picking a validator to win the per-row loop optimises the cheapest stage in the
+pipeline.
+
+So: the hot-path recommendation above stands only as "any compiled validator is fine". The
+example ships the hand-written one because it is fastest *and* has no dependency, but choose on
+ergonomics, JSON Schema output, or error quality — the throughput difference is invisible from
+outside. Revisit if a schema ever gets deep or heavily unioned, where the gap widens.
 
 ### Rules for the hot loop
 

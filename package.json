@@ -2,13 +2,17 @@
   "name": "gristmill",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*", "examples/*"],
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --build",
     "fixtures": "bun run packages/fixtures/src/server.ts",
     "kill": "bunx kill-port",
-    "example": "bun run examples/basic/src/index.ts"
+    "example": "bun run examples/basic/src/index.ts",
+    "bench:validators": "bun run packages/bench/src/validators.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

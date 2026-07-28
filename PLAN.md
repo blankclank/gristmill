@@ -225,7 +225,10 @@ schema per (format, tenant) mapping their raw shape onto ours.
 
 1. Field registry + row context + flat `fields=` (thread 1, phase 1).
 2. `coerce.ts` against the price kinds — the fixture now generates the exact inputs it must handle.
-3. Validation stage + TypeBox schema, benchmarked on Bun (thread 2).
+3. ~~Validation stage + TypeBox schema, benchmarked on Bun (thread 2).~~ Done — and the
+   benchmark said not to bother choosing: validation is 1% of a run, and every compiled
+   validator lands within 2x on JavaScriptCore. See DESIGN.md. The example keeps its
+   hand-written schema; swapping it is one file whenever ergonomics say to.
 4. XML parser + nesting/repetition in fixtures (thread 1 phase 2 + thread 3) together.
 
 ## After that
