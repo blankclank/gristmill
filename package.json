@@ -7,7 +7,8 @@
     "test": "bun test",
     "typecheck": "tsc --build",
     "fixtures": "bun run packages/fixtures/src/server.ts",
-    "kill": "bunx kill-port"
+    "kill": "bunx kill-port",
+    "example": "bun run examples/basic/src/index.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -13,7 +13,6 @@ GET /                       this help
   bytes=5000000               produce exactly N bytes instead of N rows. Also what
                               enables Content-Length + Range/206 (offsets need a
                               known total). Without it: chunked and unresumable.
-  noRange=1                   force the chunked, no-Range path even with bytes=
   from=0                      first row index
   seed=1                      deterministic content seed
   bad=0.01                    fraction of rows that fail validation but keep the
@@ -85,7 +84,7 @@ export function handle(req: Request): Response {
   // Range needs a known total length. Only `bytes` gives one without generating
   // the whole feed first, and gzip would move every offset anyway. Without it
   // the response is chunked and unresumable — the degraded path, on purpose.
-  const total = q.get("gzip") || q.get("noRange") ? undefined : opts.bytes;
+  const total = q.get("gzip") ? undefined : opts.bytes;
   const range = total !== undefined ? parseRange(req.headers.get("range"), total) : undefined;
   headers.set("accept-ranges", total === undefined ? "none" : "bytes");
 

@@ -76,7 +76,3 @@ export function product(index: number, seed = 1): Product {
     updatedAt: new Date(1750000000000 + index * 1000).toISOString(),
   };
 }
-
-export function* products(count: number, seed = 1, from = 0): Generator<Product> {
-  for (let i = from; i < from + count; i++) yield product(i, seed);
-}

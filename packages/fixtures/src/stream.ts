@@ -146,16 +146,6 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   });
 }
 
-/** Exact byte length of a feed. Generates it — fine for fixtures, not for feeds. */
-export async function feedSize(opts: FeedOptions = {}): Promise<number> {
-  if (opts.bytes !== undefined && opts.byteStart === undefined && opts.byteEnd === undefined) {
-    return opts.bytes;
-  }
-  let n = 0;
-  for await (const c of feed(opts) as unknown as AsyncIterable<Uint8Array>) n += c.byteLength;
-  return n;
-}
-
 /** Whole feed as a string. Test/inspection only — never on a real ingest path. */
 export async function feedText(opts: FeedOptions = {}): Promise<string> {
   return new Response(feed(opts)).text();

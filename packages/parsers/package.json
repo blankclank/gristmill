@@ -1,0 +1,12 @@
+{
+  "name": "@gristmill/parsers",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@gristmill/core": "workspace:*",
+    "csv-parse": "^7.0.1"
+  },
+  "devDependencies": { "@gristmill/fixtures": "workspace:*" }
+}

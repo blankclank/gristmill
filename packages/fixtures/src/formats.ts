@@ -32,8 +32,12 @@ function dsv(delimiter: string, contentType: string, ext: string): Serializer {
     ext,
     head: () => COLUMNS.join(delimiter) + "\n",
     row: (p) => values(p).map(q).join(delimiter) + "\n",
-    // Short row, empty required field, unparseable price. Still one clean line.
-    badRow: (p) => [p.id, "", q(p.title), "n/a", "TWO"].join(delimiter) + "\n",
+    // Right shape, wrong values — what a real feed defect looks like. Full width,
+    // so the garbage lands in the columns it claims to be in.
+    badRow: (p) =>
+      COLUMNS.map((c) =>
+        c === "price" ? "n/a" : c === "stock" ? "TWO" : c === "ean" ? "" : q(p[c]),
+      ).join(delimiter) + "\n",
     // Unterminated quote — swallows every following line.
     brokenRow: (p) => `${p.id}${delimiter}"broken${delimiter}${p.title}\n`,
   };

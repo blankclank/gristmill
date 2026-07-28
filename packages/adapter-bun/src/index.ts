@@ -1,1 +1,1 @@
-export { httpSource, type HttpSourceOptions } from "./http-source.ts";
+export { httpSource } from "./http-source.ts";
