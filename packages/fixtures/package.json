@@ -1,0 +1,15 @@
+{
+  "name": "@gristmill/fixtures",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts"
+  },
+  "bin": { "gristmill-fixtures": "./src/server.ts" },
+  "scripts": {
+    "serve": "bun run src/server.ts",
+    "test": "bun test"
+  }
+}

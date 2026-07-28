@@ -1,0 +1,348 @@
+# Penstock — bulk feed ingestion
+
+*A penstock is the pressurised pipe that carries water from a reservoir into a turbine. It
+controls the flow rate so the machine downstream isn't destroyed by the head of water above it.
+That is this project.*
+
+**Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a worker
+that runs continuously, pulls feeds from object storage, and grinds them into a normalised store.
+
+**Written in Bun.** Every Bun-specific API sits behind a port, so the core runs on Node with a
+different adapter set. No `Bun.*` call appears outside `src/adapters/bun/`.
+
+---
+
+## Hard constraints
+
+1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
+   batch size, not file size. Everything else follows from this.
+2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
+   something buffers.
+3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
+   the schema, never declared twice.
+4. **Runtime-swappable.** Bun today, Node tomorrow, without touching pipeline logic.
+5. **Upstream-agnostic.** A job may arrive from HTTP, a queue, a Kafka topic, an S3 event, or
+   cron. The pipeline must not know or care which.
+
+Explicit non-goal: heroic recovery of malformed XML. Reject, count, move on.
+
+---
+
+## Architecture
+
+```
+src/
+  core/                  # zero runtime imports. no Bun, no node:*
+    pipeline.ts          # source -> parse -> validate -> normalize -> sink
+    batcher.ts           # N rows or M ms, whichever first
+    job.ts               # the job envelope + its schema
+    checkpoint.ts        # byte offset / row cursor for resume
+    schema/
+      product.ts         # canonical schema + inferred type
+      coerce.ts          # "12,99 zł" -> 1299 (hand-written, hot path)
+    ports.ts             # interfaces only
+  adapters/
+    bun/                 # Bun.s3, Bun.file, bun:sqlite, Bun.serve, Worker
+    node/                # @aws-sdk, node:fs, node:sqlite, node:http, worker_threads
+    ingress/             # http, sqs, kafka, redis-stream, cron
+  parsers/               # csv.ts, xml.ts, jsonl.ts — ReadableStream in, rows out
+  app/                   # wiring: picks an adapter set at startup
+```
+
+---
+
+## Upstream: two ports, not one
+
+The critical split. **How a job arrives** and **where the bytes live** are independent
+concerns, and conflating them is what makes ingest services impossible to re-platform.
+
+```ts
+// core/ports.ts
+
+// 1. How work arrives. Push (queue/Kafka/webhook) or pull (cron poll).
+interface JobIngress {
+  subscribe(handler: (job: IngestJob, lease: Lease) => Promise<void>): Promise<void>;
+}
+
+interface Lease {
+  heartbeat(): Promise<void>;   // extend the lease; called during long work
+  ack(): Promise<void>;
+  retry(reason: string): Promise<void>;
+  deadLetter(reason: string): Promise<void>;
+}
+
+// 2. Where the bytes live. Ranged read is required for resumability.
+interface SourceReader {
+  stat(ref: SourceRef): Promise<{ size: number; etag?: string }>;
+  open(ref: SourceRef, range?: { start: number; end?: number }): Promise<ReadableStream<Uint8Array>>;
+}
+
+// 3. What we tell the world.
+interface EventPublisher {
+  emit(event: IngestEvent): Promise<void>;
+}
+```
+
+### The job envelope
+
+**Never put the payload on the queue. Put the pointer.** Kafka's default max message size is
+~1 MB; a feed is gigabytes. The message describes work; object storage holds the bytes.
+
+```ts
+type IngestJob = {
+  v: 1;                                    // versioned — envelopes outlive code
+  jobId: string;                           // idempotency key
+  source: {                                // a SourceRef
+    kind: "s3" | "file" | "http";
+    uri: string;                           // s3://bucket/feeds/acme/2026-07-28.xml.gz
+    etag?: string;                         // pin the exact object version
+  };
+  format: "csv" | "xml" | "jsonl";
+  tenant: string;
+  mode: "full" | "delta";
+  attempt: number;
+};
+```
+
+Validate the envelope with the same Standard Schema port used for rows (see below) — it's the
+one place where Zod's ergonomics are worth the cost, since it runs once per job.
+
+### Ingress adapters
+
+| Trigger | Adapter notes |
+|---|---|
+| HTTP upload / webhook | Stream straight to object storage, then enqueue a job. Never hold the upload in the worker. |
+| SQS / BullMQ / Redis Streams | Visibility timeout + heartbeat. Native DLQ. Simplest correct option. |
+| Kafka | Ordering per partition, replay, high fan-in. See the trap below. |
+| S3 / R2 event notification | Object lands → event → job. Fully hands-off ingest. The nicest UX. |
+| Cron poll | List a prefix, diff against processed etags, enqueue. Fallback when no events exist. |
+
+### Trap: long jobs vs. consumer liveness
+
+**This is the bug every ingest service ships at least once.** A 40 GB feed takes minutes to
+hours. Every queue system assumes handlers are fast:
+
+- **SQS** default visibility timeout is 30 seconds. Exceed it and the message is redelivered
+  *while you're still processing it*. Two workers, same feed, duplicate everything.
+- **Kafka** kicks a consumer out of the group if it doesn't call poll within
+  `max.poll.interval.ms` (default 5 min). Rebalance mid-job, partition reassigned, work lost
+  and redone.
+
+The fix is the same in both cases: **decouple consuming from processing.** The consumer loop
+does nothing but hand the job to a bounded worker pool and immediately return to polling.
+Kafka: `pause()` the partition while processing, `resume()` after, commit offsets only on
+completion. SQS: renew visibility from a heartbeat timer on the `Lease`.
+
+This is why `Lease.heartbeat()` is in the port and not an implementation detail.
+
+### At-least-once is the only delivery guarantee you get
+
+Every option above redelivers on failure. So:
+
+- **Job-level dedupe** — `jobId` + source `etag` in a `processed_jobs` table, checked before work.
+- **Row-level idempotency** — xxhash of the normalised row, upsert on conflict. Already in the
+  design for change detection; delivery semantics make it mandatory rather than nice-to-have.
+- **DLQ after N attempts** with the failure reason. A poison feed must not block the queue
+  forever, and it must not be silently dropped either.
+
+### Checkpointing / resume
+
+If a worker dies at row 30M of 45M, restarting from zero is unacceptable at this volume.
+Persist `{ jobId, byteOffset, rowsDone }` every batch. On resume, reopen the source with a
+byte range.
+
+This is only possible because `SourceReader.open()` takes a range — S3 supports it via HTTP
+Range requests, and Bun's `S3File` exposes it directly as `.slice(start, end)`. Local files get
+it via `Bun.file(p).slice()`. HTTP sources may not support Range; the adapter declares its
+capability and the pipeline degrades to restart-from-zero.
+
+Caveat: **gzipped sources are not range-resumable** without an index. Either store feeds
+uncompressed, or accept full restart for `.gz`. Worth deciding early — it affects the storage bill.
+
+### Backpressure extends all the way upstream
+
+The pipeline already applies backpressure from SQLite back to the file reader. Extend the same
+discipline to job intake: a fixed-size worker pool, and **prefetch limited to pool capacity**.
+Never drain the queue into memory. `Promise.all` over jobs is the same bug as `.text()` over a
+file, one level up.
+
+### Outbound events
+
+Emit to the same bus on `ingest.started` / `ingest.progress` / `ingest.completed` /
+`ingest.failed`. Costs nothing, makes the service composable, and the SSE frontend becomes just
+another subscriber rather than a special case wired into the pipeline.
+
+---
+
+## Ports and adapters
+
+| Port | Bun adapter | Node adapter |
+|---|---|---|
+| `SourceReader` (s3) | `Bun.s3` / `S3Client` — zero-dep, streams, multipart, `.slice()` | `@aws-sdk/client-s3` + `Range` header |
+| `SourceReader` (file) | `Bun.file(p).stream()` | `Readable.toWeb(createReadStream(p))` |
+| `JobIngress` (kafka) | `kafkajs` (pure JS, runs on both) | `kafkajs` or `confluent-kafka-javascript` |
+| `JobIngress` (queue) | `bun:redis` / BullMQ | `ioredis` / BullMQ |
+| `Store.upsertBatch` | `bun:sqlite` | `node:sqlite` / `better-sqlite3` |
+| `Server.serve` | `Bun.serve` | `node:http` (or Hono on both) |
+| `WorkerPool` | `Worker` (web) | `node:worker_threads` |
+| `Hasher` | `Bun.hash` | `crypto` / `xxhash-wasm` |
+
+Everything crossing a port boundary is a **Web Stream**. Both runtimes speak it natively, so
+the seam is free.
+
+Two notes that actually bite:
+
+- **Bun's S3 client is the standout here.** `s3.file(key).stream()` gives a `ReadableStream`
+  with no dependency, automatic multipart, and works against R2, MinIO, and anything
+  S3-compatible. The `SourceReader` port maps onto it almost exactly. On Node this becomes an
+  AWS SDK adapter — noticeably more code for the same shape.
+- **Kafka client choice is a port-boundary decision, not a preference.** `kafkajs` is pure
+  JavaScript and runs on both runtimes. `confluent-kafka-javascript` wraps librdkafka via
+  native bindings — and native node-gyp addons remain the known soft spot in Bun's ~98% npm
+  compatibility. Default to `kafkajs`; if throughput demands librdkafka later, that adapter is
+  Node-only and the app config must reflect it.
+
+---
+
+## Pipeline
+
+```
+JobIngress -> lease -> SourceReader.open(ref, range?)
+  -> decode (TextDecoderStream, streaming: true)
+  -> parse   (SAX / incremental CSV)   ->  raw rows
+  -> batch   (1000 rows | 50ms)
+  -> validate (compiled, per batch)    ->  Product[] + Issue[]
+  -> normalize / hash
+  -> Store.upsertBatch (one txn) + checkpoint
+  -> EventPublisher.emit(progress)     (throttled)
+  -> lease.ack()
+```
+
+Use `for await` over async generators rather than long `.pipeThrough` chains where the logic is
+non-trivial — natural backpressure, readable stack traces.
+
+### Parsing per format
+
+- **CSV / JSONL** — at this scale memory ceiling beats raw speed. PapaParse is fastest on
+  small/medium input but buffers heavily and dies on 5M+ rows, while `csv-parse` handles them
+  in a flat ~50–70 MB. Pick `csv-parse`. (`csv-parser`, a common recommendation, is deprecated.)
+- **XML** — SAX/evented, never DOM. `saxes` (strict, fast, TS) by default; `sax-wasm`
+  (Rust/WASM) if XML parsing dominates the profile. Emit a row per `</item>` close and drop the
+  subtree immediately.
+
+---
+
+## Schema validation for typed chunks
+
+Runs **once per row** — the hottest loop after parsing.
+
+### The finding
+
+Validators split into two families and the gap is large:
+
+- **Interpreted** (Zod v3): walks the schema tree every call. ~300K ops/sec.
+- **Compiled** (TypeBox+Ajv, ArkType, Typia, Zod v4's JIT): generate specialised code once.
+  ~6–8M ops/sec.
+
+Published numbers disagree on details — one benchmark puts ArkType ahead of TypeBox, another
+puts TypeBox+Ajv ~1.5x ahead of ArkType and ~20x ahead of Zod v4. Treat exact ratios as noise.
+The *direction* is consistent everywhere: **compiled >> interpreted by roughly an order of
+magnitude.** Zod v4 is a real 2–14x improvement over v3 and fine for API handlers, but it is
+not the fastest option for a per-row loop.
+
+At 10M rows, 2M vs 8M ops/sec is 5s vs 1.25s of pure validation. Not everything — but across a
+nightly run of hundreds of feeds it compounds.
+
+### Decision
+
+**Use Standard Schema as the port.** A ~60-line TypeScript interface (a `~standard` property
+exposing `validate` plus inferred types), designed by the Zod / Valibot / ArkType authors and
+implemented by all three. The pipeline depends on `StandardSchemaV1`, not on any library — so
+the validator is swappable exactly like the runtime, at zero runtime cost since it's a
+type-level spec with nothing to install.
+
+```ts
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+
+export type RowSchema<T> = StandardSchemaV1<unknown, T>;
+export type Row<S> = StandardSchemaV1.InferOutput<S>;   // types flow from the schema
+```
+
+- **Hot path (per-row):** TypeBox + Ajv. JSON Schema output is a bonus — the same document
+  drives OpenAPI docs and per-tenant feed contracts. ArkType if the string-literal API appeals.
+- **Cold path (job envelopes, config, HTTP bodies):** Zod v4. Ergonomics win where throughput
+  is irrelevant, and both satisfy the same port.
+
+### Caveat to test early
+
+AJV, TypeBox, and Zod v4 all get their speed from runtime codegen (`new Function` / `eval`),
+and those benchmarks are measured on Node/V8. **Bun runs JavaScriptCore, which optimises
+generated code differently** — there are documented cases of Bun trailing Node on tight
+synthetic logic loops. Benchmark the chosen validator *on Bun* against a real feed before
+committing. If JIT'd validators underperform on JSC, Typia (build-time AOT, no eval) or a
+hand-written validator sidesteps it entirely.
+
+### Rules for the hot loop
+
+- Validate **at the batch boundary**, not inside the parser callback — keeps the parser's inner
+  loop monomorphic.
+- **Never throw per bad row.** Exception construction captures a stack trace and is orders of
+  magnitude slower than returning a result object.
+- **Bound the error buffer.** First ~500 issues plus per-code counts. A feed where every row
+  fails must not OOM the process reporting about it.
+- **Coerce by hand, not in the schema.** `"12,99 zł"` -> `1299` belongs in `coerce.ts`. Schema
+  transforms are convenient and comparatively slow.
+- Validation is CPU-bound and pure — the natural thing to move into a worker.
+
+---
+
+## Performance rules
+
+- Nothing calls `.text()`, `.json()`, or `readFile` on input. Ever. Enforce in review.
+- `TextDecoder` with `{ stream: true }` — naive per-chunk decode corrupts multi-byte UTF-8 split
+  across boundaries. A silent data bug, not just a perf one.
+- Chunk size 64 KB–1 MB. Bun reads through a shared 250 KB buffer, so concurrent streams cost
+  O(1) memory rather than O(streams) — relevant when ingesting many feeds at once.
+- SQLite: WAL, `synchronous = NORMAL`, prepared statements, one txn per 1–5k rows.
+- Progress events throttled to ~10/sec. Per-row events will drown subscribers and dominate the profile.
+- Feed-level concurrency: a semaphore with a fixed limit, sized to write throughput not CPU count.
+- Row hash for idempotency — unchanged rows skip the write entirely, which on delta feeds is
+  most of them.
+
+## What to measure
+
+Print at the end of every job:
+
+- rows/sec, MB/sec
+- peak RSS (must stay flat across 1 GB / 10 GB / 40 GB input)
+- time-to-first-row (streaming health check)
+- % time in fetch vs parse vs validate vs write
+- redelivery rate and DLQ depth (the upstream health signal)
+- Bun vs Node on identical input — the port design makes this a one-flag comparison
+
+## Phases
+
+1. Local CSV -> validate -> stdout counts. Prove flat memory on a generated 5 GB file.
+2. SQLite sink + batching + row-hash idempotency.
+3. `SourceReader` port + S3 adapter. Ranged reads + checkpoint/resume.
+4. `JobIngress` port + one queue adapter. Heartbeat, retry, DLQ.
+5. XML (SAX) and JSONL behind the same parser interface.
+6. Kafka adapter. Pause/resume, offset commit on completion.
+7. `Bun.serve` + SSE + minimal frontend, as an `EventPublisher` subscriber.
+8. Node adapter set. Benchmark both.
+9. Workers, if and only if profiling says the main thread is saturated.
+
+---
+
+## References
+
+- Standard Schema — https://standardschema.dev
+- Validator benchmarks — https://www.pkgpulse.com/guides/zod-v4-vs-arktype-vs-typebox-vs-valibot-2026
+- Zod vs TypeBox — https://www.pkgpulse.com/blog/zod-vs-typebox-2026
+- CSV parser benchmarks (5M-row memory limits) — https://github.com/dev-ahmadbilal/csv-parser-benchmarks
+- saxes — https://github.com/lddubeau/saxes
+- sax-wasm — https://www.npmjs.com/package/sax-wasm
+- Bun S3 (`.stream()`, `.slice()`, multipart) — https://bun.com/docs/runtime/s3
+- Bun streams — https://bun.com/docs/runtime/streams
+- Bun's shared 250 KB read buffer — https://corner.buka.sh/how-bun-beats-node-js-in-file-streaming-performance-the-power-of-a-shared-250-kb-buffer/
+- Bun vs Node on tight logic loops — https://dev.to/samchon/bun-is-up-to-20x-slower-than-nodejs-in-logic-operations-305d
