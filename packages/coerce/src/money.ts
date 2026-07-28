@@ -1,6 +1,6 @@
 // "12,99 zł" -> 1299. Hand-written and allocation-light: this runs once per row
 // per money field, which makes it the hottest thing in the pipeline after the
-// parser. Schema transforms are the convenient way to do this and the slow one.
+// parser. Called from `normalize`, not from a schema transform — DESIGN.md.
 //
 // Never throws. A bad value returns null and the caller counts it.
 

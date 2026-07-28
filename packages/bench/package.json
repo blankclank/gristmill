@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "validators": "bun run src/validators.ts",
+    "coerce": "bun run src/coerce-placement.ts",
     "parsers": "bun run src/parsers.ts"
   },
   "dependencies": {

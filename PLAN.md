@@ -169,6 +169,13 @@ by review.
 timed phase; "% time in fetch vs parse vs coerce vs validate vs write" is on DESIGN.md's list of
 things to measure, and a stage nobody times is a stage nobody can profile.
 
+It is also separate from `schema`, which could do the same job — Standard Schema takes `unknown`,
+so a transforming schema is free to eat the parser's row directly. The reason not to is that the
+two describe different things: one `Product` schema for the sink, one `normalize` per feed that
+maps onto it. A transform that coerces ends up re-stating the domain's rules per feed, and if it
+avoids that with `.pipe` into the shared schema it parses the object twice — 1.12x slower for the
+same rules (`bun run bench:coerce`, DESIGN.md has the 2x2).
+
 Placement note: `coerce.ts` and `currency.ts` are their own package, not a `schema/` folder
 inside core. That folder was for a canonical `product.ts` core would own, and this document
 moved schemas to the caller — so nothing schema-shaped lives in core at all. What these two
@@ -214,10 +221,12 @@ type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
 ```
 
 `@` for attributes, `#text` for element text, repeated tags collapse to arrays. Ugly on
-purpose — it's lossless, and the schema is where it gets turned into a flat `Product`.
+purpose — it's lossless, and `normalize` is where it gets turned into a flat `Product`.
 
 This is the seam that makes per-tenant feed contracts work: same pipeline, same sink, one
-schema per (format, tenant) mapping their raw shape onto ours.
+`normalize` per (format, tenant) mapping their raw shape onto ours — and one `Product` schema
+underneath all of them. Putting the mapping in the schema instead would mean a schema per
+tenant, which makes the sink's element type a property of whoever sent the feed.
 
 ---
 

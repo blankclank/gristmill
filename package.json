@@ -13,6 +13,7 @@
     "kill": "bunx kill-port",
     "example": "bun run examples/basic/src/index.ts",
     "bench:validators": "bun run packages/bench/src/validators.ts",
+    "bench:coerce": "bun run packages/bench/src/coerce-placement.ts",
     "bench:parsers": "bun run packages/bench/src/parsers.ts"
   },
   "devDependencies": {

@@ -27,9 +27,9 @@ const BATCH_SIZE = 1000;
  * JavaScriptCore every compiled validator lands within 2x and validation is a
  * few percent of a run, so pick the one that reads well.
  *
- * No z.coerce and no transforms on purpose. @gristmill/coerce does that below,
- * because a schema transform is the convenient way to parse money and the slow
- * one. This only asserts.
+ * No z.coerce and no transforms on purpose — this only asserts, `normalize`
+ * below coerces. So it describes a Product and nothing about the feed it came
+ * from, and the next feed reuses it with a different `normalize`.
  */
 const productSchema = z.object({
   id: z.string().min(1),

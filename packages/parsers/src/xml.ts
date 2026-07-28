@@ -6,9 +6,9 @@ import { SaxesParser } from "saxes";
  * collapses to an array.
  *
  * Ugly on purpose. `<price currency="PLN">12,99</price>` carries a value *and*
- * an attribute, and flattening it here would throw one of them away — the
- * schema is where this becomes a flat Product, and only the caller knows which
- * of the two their feed means.
+ * an attribute, and flattening it here would throw one of them away — only the
+ * caller knows which of the two their feed means. `normalize` is where this
+ * becomes a flat Product, so the schema never sees an `@` or a `#text`.
  */
 export type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
 

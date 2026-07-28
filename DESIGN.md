@@ -332,6 +332,58 @@ benchmark predicted — validate went from 48ms to 363ms on a 1M-row run, 1% to 
 fetch at 1777ms. Swapping it for Valibot, ArkType or TypeBox+Ajv touches the one `z.object`
 call and nothing else, which is the property the Standard Schema port exists to give.
 
+### Measured on Bun — coercion in `normalize` or in the schema?
+
+The pipeline has both a `normalize` stage and a `schema`, and the schema could do both jobs:
+Standard Schema's input is `unknown`, so a transforming schema can eat the parser's row
+directly. `bun run bench:coerce`, same rows as above, all four ending at the same `Product`
+and accepting the same 199,800.
+
+Two variables move here, not one, so it is a 2x2 — where coercion runs, and how strong a
+validator checks the result. Reading the ranking alone gets this backwards:
+
+```
+200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore)
+
+coerce in / rules by      rows/sec      ms   vs fastest
+D stage  + hand-written   1.87M         107      1.00x
+B schema + inline         1.44M         139      1.30x
+A stage  + Zod            1.29M         155      1.45x
+C schema + Zod            1.16M         173      1.62x
+```
+
+Points, not ranges, unlike the validator numbers above: each candidate here does enough work
+per row that the fixed per-run jitter is a much smaller share of it. Four back-to-back runs put
+A at 1.27-1.31M, ~3.5% apart, with the ordering identical every time. So a 1.12x gap is signal.
+
+**Hold the rules constant and the stage wins both times** — A over C by 1.12x, D over B by
+1.30x. `.pipe`ing a transform into the shared schema re-enters the object parser a second
+time, which is exactly the work `normalize` avoids by handing a plain object to a schema that
+only asserts.
+
+**B over A is the diagonal and says nothing.** Coercing inside a transform drags the domain
+rules in with it: "`priceMinor` is a positive integer" becomes a hand-written `if` rather than
+`z.int().positive()`. That is the gap the validator benchmark above already measured, wearing a
+placement costume — 5-6x there on validation alone, 1.45x here where validation is a minority of
+the loop. And those rules are re-stated per feed, free to drift.
+
+So: **`normalize` + schema is the faster placement, but the arrangement the example ships is
+not the fastest arrangement.** D is, by 1.45x, and D is A with the hand-written schema this
+document already talked the example out of. That trade was made deliberately and for
+ergonomics — validate went 1% -> 10% of a run — and it is a separate axis from this one. The
+placement decision holds whichever validator that axis lands on.
+
+- **The schema describes the domain; `normalize` describes a feed.** One `Product` schema, one
+  `normalize` per (format, tenant). Fold the mapping into the schema and there is a schema per
+  tenant, which makes the sink's element type a property of whoever sent the feed.
+- **Two timed phases.** "Coercion is slow" and "validation is slow" have different fixes, and
+  merging them yields one number that can't tell you which.
+- **One rejection authority.** `normalize` is total and lossy — unparseable becomes `undefined`
+  — and the schema is the only thing that turns that into a rejected row with a path.
+
+Skip `normalize` entirely when the parser's row already has the right types — it's optional, and
+an absent one costs nothing.
+
 ### Rules for the hot loop
 
 - Validate **at the batch boundary**, not inside the parser callback — keeps the parser's inner
@@ -340,8 +392,9 @@ call and nothing else, which is the property the Standard Schema port exists to 
   magnitude slower than returning a result object.
 - **Bound the error buffer.** First ~500 issues plus per-code counts. A feed where every row
   fails must not OOM the process reporting about it.
-- **Coerce by hand, not in the schema.** `"12,99 zł"` -> `1299` belongs in `coerce.ts`. Schema
-  transforms are convenient and comparatively slow.
+- **Coerce in `normalize`, not in the schema.** `"12,99 zł"` -> `1299` belongs in `coerce.ts`,
+  called from the stage that knows the feed. Not a throughput rule — see above; it keeps the
+  schema per-domain instead of per-tenant.
 - Validation is CPU-bound and pure — the natural thing to move into a worker.
 
 ---
