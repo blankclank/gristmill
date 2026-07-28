@@ -47,6 +47,12 @@ const lines = (bytes: ReadableStream<Uint8Array>): ReadableStream<string> => {
 const rowsText = (n: number) => Array.from({ length: n }, (_, i) => `row-${i}`).join("\n");
 const ref = { kind: "file", uri: "mem://feed" } as const;
 
+/** Spin, don't sleep: the timing tests need work the event loop can't yield out of. */
+const burn = (ms: number) => {
+  const t = performance.now();
+  while (performance.now() - t < ms);
+};
+
 test("every row reaches the sink exactly once, in batches", async () => {
   const batches: number[] = [];
   const seen: string[] = [];
@@ -330,10 +336,6 @@ test("time spent in the flush is not charged to fetch", async () => {
   // A read stays in flight while normalize and validate run. Billing it end to
   // end put the flush in `fetch`, and since parse is the remainder, parse paid
   // for the same error a second time: 200ms of parsing reported as 81ms.
-  const burn = (ms: number) => {
-    const t = performance.now();
-    while (performance.now() - t < ms);
-  };
 
   // Asynchronous but never slow, which is what a buffered HTTP body is. A
   // source that enqueues synchronously can't reproduce this: the read has to
@@ -379,4 +381,31 @@ test("time spent in the flush is not charged to fetch", async () => {
   // Under 20ms across the whole run: an in-memory source never makes anyone
   // wait, so anything larger is flush time that leaked into the read window.
   expect(report.phases.fetch!.ms).toBeLessThan(20);
+});
+
+test("time-to-first-row is the first row, not the first batch", async () => {
+  // The number exists to say whether the parser streamed or buffered. Taking it
+  // when the batch flushes charges it a thousand rows of normalize, validate and
+  // sink, so a perfectly streaming parser looks like a slow one.
+
+  const report = await run({
+    source: memorySource(rowsText(2000)),
+    ref,
+    parse: lines,
+    batchSize: 1000,
+    // 100ms per batch. Rows reach the loop long before any of it runs.
+    normalize: (row) => {
+      burn(0.1);
+      return row;
+    },
+    schema: {
+      "~standard": { version: 1, vendor: "test", validate: (value) => ({ value: value as string }) },
+    } satisfies StandardSchemaV1<unknown, string>,
+    quiet: true,
+    sink: () => {},
+  });
+
+  expect(report.phases.normalize!.ms).toBeGreaterThan(100);
+  // Well inside one batch's normalize: taking it at flush time cannot land here.
+  expect(report.timeToFirstRowMs).toBeLessThan(50);
 });

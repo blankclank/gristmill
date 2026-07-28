@@ -23,6 +23,7 @@ const rss = () =>
   typeof process !== "undefined" && process.memoryUsage ? process.memoryUsage.rss() : 0;
 
 export type MetricsOptions = {
+  /** Monotonic and sub-millisecond. Injectable so tests get a stable clock. */
   now?: () => number;
   /** Emit a progress line at most this often. DESIGN.md: ~10/sec is plenty. */
   progressEveryMs?: number;
@@ -30,7 +31,11 @@ export type MetricsOptions = {
 };
 
 export function createMetrics(opts: MetricsOptions = {}) {
-  const now = opts.now ?? (() => Date.now());
+  // performance.now(), not Date.now(): whole-integer milliseconds round every
+  // sub-ms batch down to zero, and a thousand zeroes still sum to zero. It is a
+  // global in Bun and Node, so the file stays import-free. Everything measured
+  // here is a duration, so a monotonic origin costs nothing.
+  const now = opts.now ?? (() => performance.now());
   const progressEvery = opts.progressEveryMs ?? 1000;
   const log = opts.logger;
 
@@ -68,6 +73,16 @@ export function createMetrics(opts: MetricsOptions = {}) {
       counts[name] = (counts[name] ?? 0) + n;
     },
 
+    /**
+     * The first row out of the parser. Call it there rather than leaving it to
+     * `observe`, which only runs once a whole batch has been normalized,
+     * validated and sunk — a thousand rows of work billed to a number whose
+     * entire job is to say whether the parser streamed or buffered.
+     */
+    markFirstRow() {
+      if (firstRowAt === null) firstRowAt = now();
+    },
+
     /** Call once per batch with that batch's row count and byte size. */
     observe(rowCount: number, byteCount = 0) {
       if (firstRowAt === null && rowCount > 0) firstRowAt = now();
@@ -97,10 +112,12 @@ export function createMetrics(opts: MetricsOptions = {}) {
       return {
         rows,
         bytes,
-        ms,
+        // Rounded on the way out: a float clock is what makes the phases add
+        // up, but nobody wants to read ms=3550.4319999999998.
+        ms: Math.round(ms),
         rowsPerSec: Math.round(rows / s),
         mbPerSec: +(bytes / 1e6 / s).toFixed(1),
-        timeToFirstRowMs: firstRowAt === null ? null : firstRowAt - start,
+        timeToFirstRowMs: firstRowAt === null ? null : Math.round(firstRowAt - start),
         peakRssMb: +(peakRss / 1e6).toFixed(0),
         phases: Object.fromEntries(
           Object.entries(phases).map(([k, v]) => [k, { ms: Math.round(v), pct: Math.round((v / total) * 100) }]),

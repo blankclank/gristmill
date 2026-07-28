@@ -30,8 +30,10 @@ type Common<Raw> = {
 export type ValidatedOptions<Raw, Out> = Common<Raw> & {
   /**
    * "12,99 zł" -> 1299, and whatever else turns this feed's shape into the one
-   * the schema describes. Hand-written on purpose: schema transforms are the
-   * convenient way to coerce and the slow one. See @gristmill/coerce.
+   * the schema describes. See @gristmill/coerce.
+   *
+   * Not folded into the schema: one schema per domain, one normalize per feed.
+   * Also the faster placement — DESIGN.md, `bun run bench:coerce`.
    */
   normalize?: (raw: Raw) => unknown;
   /**
@@ -220,6 +222,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
       batch.push(value);
       if (batch.length >= batchSize) await flush();
     }
