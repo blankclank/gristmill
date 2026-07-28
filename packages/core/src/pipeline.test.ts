@@ -325,3 +325,58 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
   const summed = Object.values(report.phases).reduce((a, p) => a + p.ms, 0);
   expect(summed).toBeLessThanOrEqual(report.ms + 5);
 });
+
+test("time spent in the flush is not charged to fetch", async () => {
+  // A read stays in flight while normalize and validate run. Billing it end to
+  // end put the flush in `fetch`, and since parse is the remainder, parse paid
+  // for the same error a second time: 200ms of parsing reported as 81ms.
+  const burn = (ms: number) => {
+    const t = performance.now();
+    while (performance.now() - t < ms);
+  };
+
+  // Asynchronous but never slow, which is what a buffered HTTP body is. A
+  // source that enqueues synchronously can't reproduce this: the read has to
+  // still be outstanding when the loop stops reading and flushes.
+  const bytes = new TextEncoder().encode(rowsText(4000));
+  const ready: SourceReader = {
+    async stat() {
+      return { size: bytes.byteLength, acceptsRanges: false };
+    },
+    async open() {
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(c) {
+          // A zero timer, not Promise.resolve(): a microtask resolves at the
+          // next await and is never in flight during the flush, while a real
+          // socket read resolves on IO and is.
+          await Bun.sleep(0);
+          if (at >= bytes.byteLength) return c.close();
+          c.enqueue(bytes.subarray(at, (at += 4096)));
+        },
+      });
+    },
+  };
+
+  const report = await run({
+    source: ready,
+    ref,
+    parse: lines,
+    batchSize: 1000,
+    // 20ms per batch, four batches. The source is memory, so nothing waits.
+    normalize: (row) => {
+      burn(0.02);
+      return row;
+    },
+    schema: {
+      "~standard": { version: 1, vendor: "test", validate: (value) => ({ value: value as string }) },
+    } satisfies StandardSchemaV1<unknown, string>,
+    quiet: true,
+    sink: () => {},
+  });
+
+  expect(report.phases.normalize!.ms).toBeGreaterThan(50);
+  // Under 20ms across the whole run: an in-memory source never makes anyone
+  // wait, so anything larger is flush time that leaked into the read window.
+  expect(report.phases.fetch!.ms).toBeLessThan(20);
+});

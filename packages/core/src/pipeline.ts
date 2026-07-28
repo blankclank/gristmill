@@ -95,18 +95,42 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
 
   let bytes = 0;
   let lastBytes = 0;
-  let fetchWait = 0;
+
+  let batch: Raw[] = [];
+  let rowsSeen = 0;
+  /** Start of the current read window. Everything in it is fetch or parse. */
+  let loopStart = metrics.now();
+  let fetchMs = 0;
+  /** When the outstanding read began, or null if none is in flight. */
+  let pullStartedAt: number | null = null;
+
+  /**
+   * Charge the outstanding read up to `until`, counting only the part that fell
+   * inside the current window.
+   *
+   * The clamp is the whole point. A read stays in flight across a flush, so
+   * charging it end to end would bill normalize, validate and sink to `fetch` —
+   * and since parse is the remainder, parse would absorb the error twice.
+   * Measured on a probe with 200ms of parsing and 150ms of flush work: fetch
+   * 138ms / parse 81ms unclamped, against a truth of ~13ms and 200ms.
+   */
+  const chargeFetch = (until: number) => {
+    if (pullStartedAt === null) return;
+    fetchMs += until - Math.max(pullStartedAt, loopStart);
+    // Whatever comes after this instant belongs to the next window.
+    pullStartedAt = until;
+  };
 
   // A pull source rather than a pipeThrough, so the await below is the real
   // answer to "we asked for bytes, how long until they arrived". `pull` is not
-  // called while the consumer is busy or full, so backpressure and the flush
-  // window stay out of this number — which is what separates fetch from parse.
+  // called while the consumer is busy or full, so backpressure stays out of it.
   const source_ = body.getReader();
   const counted = new ReadableStream<Uint8Array>({
     async pull(c) {
-      const t = metrics.now();
+      pullStartedAt = metrics.now();
       const { done, value } = await source_.read();
-      fetchWait += metrics.now() - t;
+      chargeFetch(metrics.now());
+      pullStartedAt = null;
       if (done) return c.close();
       bytes += value.byteLength;
       c.enqueue(value);
@@ -114,59 +138,76 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     cancel: (reason) => source_.cancel(reason),
   });
 
-  let batch: Raw[] = [];
-  let rowsSeen = 0;
-  let loopStart = metrics.now();
-  let fetchAtLoopStart = 0;
-
-  /** Close the read window: whatever wasn't waiting for bytes was parsing. */
+  /**
+   * Close the read window: whatever wasn't waiting for bytes was parsing.
+   * Returns the split so the batch log can show it.
+   */
   const closeReadWindow = () => {
-    const loopMs = metrics.now() - loopStart;
-    const fetchMs = fetchWait - fetchAtLoopStart;
+    const end = metrics.now();
+    chargeFetch(end);
+    const parseMs = end - loopStart - fetchMs;
     metrics.record("fetch", fetchMs);
-    metrics.record("parse", loopMs - fetchMs);
+    metrics.record("parse", parseMs);
+    return { fetchMs, parseMs };
   };
 
   const openReadWindow = () => {
     loopStart = metrics.now();
-    fetchAtLoopStart = fetchWait;
+    fetchMs = 0;
   };
 
   const flush = async () => {
-    closeReadWindow();
+    const read = closeReadWindow();
 
     // Normalize and validate are separate timed phases because "where did the
     // run go" is the question the report exists to answer, and coercion and
-    // validation fail that question differently.
+    // validation fail that question differently. Timed by hand rather than with
+    // metrics.phase so this batch's own numbers can reach the debug line.
     let inputs: unknown[] = batch;
+    let normalizeMs = 0;
     if (normalize) {
-      const stop = metrics.phase("normalize");
+      const t = metrics.now();
       inputs = batch.map(normalize);
-      stop();
+      normalizeMs = metrics.now() - t;
+      metrics.record("normalize", normalizeMs);
     }
 
     let rows: Out[];
+    let validateMs = 0;
     if (schema) {
-      const stop = metrics.phase("validate");
+      const t = metrics.now();
       // `issues.rows` is the only rejection count. A second one in `counts`
       // would be a separate tally of the same fact, free to disagree.
       rows = await validateBatch(schema, inputs, rowsSeen, issues, sampleIssues);
-      stop();
+      validateMs = metrics.now() - t;
+      metrics.record("validate", validateMs);
     } else {
       rows = inputs as Out[];
     }
 
-    const stopSink = metrics.phase("sink");
+    const sinkAt = metrics.now();
     await sink(rows, ctx);
-    stopSink();
+    const sinkMs = metrics.now() - sinkAt;
+    metrics.record("sink", sinkMs);
 
     // Throughput counts rows read, not rows written: a rejected row still cost
     // everything up to the sink. `issues.rows` is the difference.
     metrics.observe(batch.length, bytes - lastBytes);
     rowsSeen += batch.length;
     lastBytes = bytes;
+    // The same breakdown the report ends with, per batch: a run whose average
+    // looks fine can still be one slow batch in ten, and the average hides it.
     if (log.enabled("debug")) {
-      log.debug("batch", { rows: batch.length, kept: rows.length, mb: +(bytes / 1e6).toFixed(1) });
+      log.debug("batch", {
+        rows: batch.length,
+        kept: rows.length,
+        mb: +(bytes / 1e6).toFixed(1),
+        fetchMs: Math.round(read.fetchMs),
+        parseMs: Math.round(read.parseMs),
+        normalizeMs: Math.round(normalizeMs),
+        validateMs: Math.round(validateMs),
+        sinkMs: Math.round(sinkMs),
+      });
     }
     batch = [];
     openReadWindow();
