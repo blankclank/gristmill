@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { run } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
 
@@ -126,4 +127,164 @@ test("stat's etag is pinned onto the read", async () => {
   };
   await run({ source: spy, ref, parse: lines, quiet: true, sink: () => {} });
   expect(opened).toBe('W/"mem"');
+});
+
+// --- normalize + schema ------------------------------------------------------
+
+type Parsed = { n: number };
+
+/**
+ * A Standard Schema in 20 lines. The point of the port: the pipeline never
+ * learns which validator you picked, and a test doesn't need one at all.
+ */
+const evenNumbers: StandardSchemaV1<unknown, Parsed> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => {
+      const v = value as Parsed;
+      if (typeof v?.n !== "number" || Number.isNaN(v.n)) {
+        return { issues: [{ message: "not a number", path: ["n"] }] };
+      }
+      if (v.n % 2 !== 0) return { issues: [{ message: "odd", path: ["n"] }] };
+      return { value: v };
+    },
+  },
+};
+
+test("schema splits the batch and types what the sink receives", async () => {
+  const kept: Parsed[] = [];
+
+  const report = await run({
+    source: memorySource(rowsText(100)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+    schema: evenNumbers,
+    quiet: true,
+    sink(batch) {
+      // batch is Parsed[], inferred from the schema — not string[], not unknown[].
+      for (const row of batch) kept.push(row);
+    },
+  });
+
+  expect(kept.length).toBe(50);
+  expect(kept.every((r) => r.n % 2 === 0)).toBe(true);
+  // issues.rows is the only rejection count — counts is for the caller's tallies.
+  expect(report.counts.rejected).toBeUndefined();
+  expect(report.issues.rows).toBe(50);
+  expect(report.issues.byPath).toEqual({ n: 50 });
+  // Throughput counts rows read, not rows kept.
+  expect(report.rows).toBe(100);
+  expect(report.phases.normalize).toBeDefined();
+  expect(report.phases.validate).toBeDefined();
+});
+
+test("the issue sample is bounded but the counts are complete", async () => {
+  const report = await run({
+    source: memorySource(rowsText(5000)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+    schema: evenNumbers,
+    batchSize: 100,
+    sampleIssues: 10,
+    quiet: true,
+    sink: () => {},
+  });
+
+  // A feed where everything fails must not OOM the process reporting on it.
+  expect(report.issues.sample.length).toBe(10);
+  expect(report.issues.rows).toBe(2500);
+  expect(report.issues.byPath.n).toBe(2500);
+  expect(report.issues.sample[0]).toEqual({ row: 1, path: "n", message: "odd" });
+});
+
+test("row numbers in issues are absolute, not batch-relative", async () => {
+  const report = await run({
+    source: memorySource(rowsText(300)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+    schema: evenNumbers,
+    batchSize: 100,
+    quiet: true,
+    sink: () => {},
+  });
+  expect(report.issues.sample.map((s) => s.row).slice(0, 3)).toEqual([1, 3, 5]);
+  expect(report.issues.sample.at(-1)!.row).toBe(299);
+});
+
+test("without a schema, transform in parse — the element type follows", async () => {
+  // `normalize` is a pre-validation step and the types forbid it without a
+  // schema: its output would have nothing to become, and the sink would still
+  // be typed as raw rows. Mapping the stream keeps Raw honest instead.
+  const seen: number[] = [];
+  await run({
+    source: memorySource(rowsText(10)),
+    ref,
+    parse: (bytes) =>
+      lines(bytes).pipeThrough(
+        new TransformStream<string, number>({
+          transform: (row, c) => c.enqueue(Number(row.replace("row-", ""))),
+        }),
+      ),
+    quiet: true,
+    sink: (batch) => void seen.push(...batch),
+  });
+  expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // numbers, not strings
+});
+
+test("an async schema is awaited, a sync one is not", async () => {
+  let sawPromise = false;
+  const asyncSchema: StandardSchemaV1<unknown, string> = {
+    "~standard": {
+      version: 1,
+      vendor: "test",
+      validate: async (value) => {
+        sawPromise = true;
+        return { value: value as string };
+      },
+    },
+  };
+
+  const report = await run({
+    source: memorySource(rowsText(20)),
+    ref,
+    parse: lines,
+    schema: asyncSchema,
+    quiet: true,
+    sink: () => {},
+  });
+  expect(sawPromise).toBe(true);
+  expect(report.issues.rows).toBe(0);
+  expect(report.rows).toBe(20);
+});
+
+/**
+ * `validate` as a prototype method rather than a closure — legal per the spec,
+ * and it throws if the pipeline detaches it from its props object. An arrow
+ * property would not catch that: it captures `this` lexically and survives.
+ */
+class MaxProps {
+  readonly version = 1 as const;
+  readonly vendor = "test";
+  constructor(private readonly max: number) {}
+  validate(value: unknown): StandardSchemaV1.Result<number> {
+    const n = Number(value);
+    return n <= this.max ? { value: n } : { issues: [{ message: "too big", path: ["n"] }] };
+  }
+}
+
+test("a schema whose validate is a method keeps its receiver", async () => {
+  const report = await run({
+    source: memorySource(rowsText(10)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => row.replace("row-", ""),
+    schema: { "~standard": new MaxProps(4) },
+    quiet: true,
+    sink: () => {},
+  });
+  expect(report.issues.rows).toBe(5); // 5..9 rejected, 0..4 kept
 });

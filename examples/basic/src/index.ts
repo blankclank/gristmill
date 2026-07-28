@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Ingest a feed from the HTTP fixture and count what comes out.
+// Ingest a feed from the HTTP fixture: parse -> normalize -> validate -> sink.
 //
 //   bun example                 # as configured below
 //   LOG_LEVEL=debug bun example # per-batch trace
@@ -8,31 +8,54 @@
 // Edit the constants. There is no CLI on purpose — this is a wiring sample.
 
 import { run } from "@gristmill/core";
+import { coerceMoney } from "@gristmill/coerce";
 import { httpSource } from "@gristmill/adapter-bun";
 import { csvRows } from "@gristmill/parsers";
+import { productSchema } from "./product.ts";
 import { startFixture } from "./fixture.ts";
 
 const ROWS = 400_000;
-const BAD = 0.001; // fraction of rows that fail validation
+const BAD = 0.001; // fraction of rows the fixture makes invalid on purpose
 const BATCH_SIZE = 1000;
 
 const fixture = await startFixture();
+const feed =
+  `${fixture.origin}/feed?rows=${ROWS}&bad=${BAD}` +
+  `&fields=id,title,price:priceLocale,currency,stock`;
+
+let stored = 0;
 
 const report = await run({
   source: httpSource(),
-  ref: { kind: "http", uri: `${fixture.origin}/feed?rows=${ROWS}&bad=${BAD}` },
+  ref: { kind: "http", uri: feed },
   batchSize: BATCH_SIZE,
 
+  // Raw rows are Record<string, string> — that is all a CSV has.
   parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
 
-  // Stands in for validate -> normalize -> upsert. Counting is the whole sink
-  // until there is a store to write to.
-  sink(batch, { count }) {
-    for (const row of batch) {
-      if (!row.id || !row.price || row.price === "n/a") count("rejected");
-    }
+  // Strings in, canonical values out. "1 299,00 zł" -> 129900.
+  normalize: (row) => ({
+    id: row.id,
+    title: row.title,
+    priceMinor: coerceMoney(row.price, { currency: row.currency })?.minor,
+    currency: row.currency,
+    stock: Number(row.stock),
+  }),
+
+  schema: productSchema,
+
+  // batch is Product[] — inferred from the schema, not annotated. Stands in for
+  // upsertBatch.
+  sink(batch) {
+    stored += batch.length;
   },
 });
 
-console.log(`\n${report.rows.toLocaleString()} rows`, report.counts);
+console.log(
+  `\n${report.rows.toLocaleString()} rows read, ${stored.toLocaleString()} stored,` +
+    ` ${report.issues.rows} rejected`,
+);
+console.log("why rejected:", report.issues.byPath);
+console.log("first rejects:", report.issues.sample.slice(0, 2));
+
 fixture.kill();
