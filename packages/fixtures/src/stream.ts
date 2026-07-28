@@ -6,8 +6,11 @@ export type FeedOptions = {
   delimiter?: string;
   /** Row count. Ignored when `bytes` is set. */
   rows?: number;
-  /** Stop once ~this many bytes were produced. Wins over `rows`. */
+  /** Produce exactly this many bytes. Wins over `rows`. Last row may be torn. */
   bytes?: number;
+  /** Serve only bytes [byteStart, byteEnd) of the feed — HTTP Range support. */
+  byteStart?: number;
+  byteEnd?: number;
   /** First row index — lets a caller fake a resumed read. */
   from?: number;
   seed?: number;
@@ -47,12 +50,14 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   const {
     format = "csv", delimiter, rows = 1000, bytes, from = 0, seed = 1,
     bad = 0, broken = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
+    byteStart = 0, byteEnd,
   } = opts;
 
   const s = serializer(format, delimiter);
   let index = from;
   let emitted = 0;
-  let sent = 0;
+  let produced = 0; // absolute bytes generated, before windowing
+  let sent = 0;     // bytes actually enqueued
   let started = 0;
   let done = false;
 
@@ -74,7 +79,8 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
     return out;
   };
 
-  const more = () => (bytes !== undefined ? sent + pendingBytes < bytes : emitted < rows);
+  const stop = byteEnd ?? bytes ?? Infinity;
+  const more = () => (bytes !== undefined ? produced + pendingBytes < bytes : emitted < rows);
 
   return new ReadableStream<Uint8Array>({
     async start() {
@@ -84,39 +90,70 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
     },
 
     async pull(controller) {
-      while (pendingBytes < chunk && !done) {
-        if (more()) {
-          const p = product(index, seed);
-          const write =
-            defective(index, broken, 0x1f83d9ab) ? s.brokenRow
-            : defective(index, bad, 0x9e3779b9) ? s.badRow
-            : s.row;
-          push(write(p, emitted));
-          index++;
-          emitted++;
-        } else {
-          if (s.tail) push(s.tail());
-          done = true;
+      // Loops because a chunk can fall entirely before byteStart — seeking to a
+      // byte offset means generating and discarding, rows are variable width.
+      for (;;) {
+        while (pendingBytes < chunk && !done) {
+          if (more()) {
+            const p = product(index, seed);
+            const write =
+              defective(index, broken, 0x1f83d9ab) ? s.brokenRow
+              : defective(index, bad, 0x9e3779b9) ? s.badRow
+              : s.row;
+            push(write(p, emitted));
+            index++;
+            emitted++;
+          } else {
+            if (s.tail) push(s.tail());
+            done = true;
+          }
+        }
+
+        const out = take();
+        const at = produced;
+        produced += out.byteLength;
+
+        // Clip to the requested window. `bytes` is exact: a torn last row is
+        // the price of a known Content-Length.
+        const lo = Math.max(0, byteStart - at);
+        const hi = Math.min(out.byteLength, stop - at);
+        const finished = done || produced >= stop;
+
+        if (hi > lo) {
+          const slice = out.subarray(lo, hi);
+          sent += slice.byteLength;
+
+          if (abortAt !== undefined && sent >= abortAt) {
+            controller.error(new Error(`fixture abort at ${sent} bytes`));
+            return;
+          }
+          if (bps) {
+            const owed = (sent / bps) * 1000 - (Date.now() - started);
+            if (owed > 0) await sleep(owed);
+          }
+
+          controller.enqueue(slice);
+          if (finished) controller.close();
+          return;
+        }
+
+        if (finished) {
+          controller.close();
+          return;
         }
       }
-
-      const out = take();
-      sent += out.byteLength;
-
-      if (abortAt !== undefined && sent >= abortAt) {
-        controller.error(new Error(`fixture abort at ${sent} bytes`));
-        return;
-      }
-
-      if (bps) {
-        const owed = (sent / bps) * 1000 - (Date.now() - started);
-        if (owed > 0) await sleep(owed);
-      }
-
-      controller.enqueue(out);
-      if (done) controller.close();
     },
   });
+}
+
+/** Exact byte length of a feed. Generates it — fine for fixtures, not for feeds. */
+export async function feedSize(opts: FeedOptions = {}): Promise<number> {
+  if (opts.bytes !== undefined && opts.byteStart === undefined && opts.byteEnd === undefined) {
+    return opts.bytes;
+  }
+  let n = 0;
+  for await (const c of feed(opts) as unknown as AsyncIterable<Uint8Array>) n += c.byteLength;
+  return n;
 }
 
 /** Whole feed as a string. Test/inspection only — never on a real ingest path. */

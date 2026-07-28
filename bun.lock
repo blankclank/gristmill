@@ -15,6 +15,9 @@
       "dependencies": {
         "@gristmill/core": "workspace:*",
       },
+      "devDependencies": {
+        "@gristmill/fixtures": "workspace:*",
+      },
     },
     "packages/core": {
       "name": "@gristmill/core",

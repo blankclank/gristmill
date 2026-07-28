@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { feed, feedText } from "../src/stream.ts";
-import { handle } from "../src/server.ts";
-import { COLUMNS } from "../src/rows.ts";
+import { feed, feedText } from "./stream.ts";
+import { handle } from "./server.ts";
+import { COLUMNS } from "./rows.ts";
 
 test("csv: header + row count, deterministic", async () => {
   const a = await feedText({ rows: 50 });

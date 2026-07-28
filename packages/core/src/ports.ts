@@ -6,9 +6,34 @@ export type SourceRef = {
   etag?: string;
 };
 
+export type SourceStat = {
+  /** Undefined when the source won't say — chunked HTTP, mainly. */
+  size?: number;
+  etag?: string;
+  /** False means resume is impossible: on failure, restart from zero. */
+  acceptsRanges: boolean;
+};
+
 export interface SourceReader {
-  stat(ref: SourceRef): Promise<{ size: number; etag?: string }>;
+  stat(ref: SourceRef): Promise<SourceStat>;
+  /** Throws RangeUnsupported if a range was asked for and the source ignored it. */
   open(ref: SourceRef, range?: { start: number; end?: number }): Promise<ReadableStream<Uint8Array>>;
+}
+
+/** The source ignored a Range request. Caller must restart from zero. */
+export class RangeUnsupported extends Error {
+  constructor(uri: string) {
+    super(`source ignored Range, cannot resume: ${uri}`);
+    this.name = "RangeUnsupported";
+  }
+}
+
+/** The object changed since the etag was pinned. Resuming would splice two files. */
+export class SourceChanged extends Error {
+  constructor(uri: string) {
+    super(`source changed since etag was pinned: ${uri}`);
+    this.name = "SourceChanged";
+  }
 }
 
 export type IngestJob = {

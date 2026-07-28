@@ -10,7 +10,10 @@ GET /                       this help
   format=${FORMATS.join("|")}   (default csv)
   delimiter=;                 override/define the delimiter (required for dsv)
   rows=100000                 row count (default 1000)
-  bytes=5000000               produce ~N bytes instead of N rows (wins over rows)
+  bytes=5000000               produce exactly N bytes instead of N rows. Also what
+                              enables Content-Length + Range/206 (offsets need a
+                              known total). Without it: chunked and unresumable.
+  noRange=1                   force the chunked, no-Range path even with bytes=
   from=0                      first row index
   seed=1                      deterministic content seed
   bad=0.01                    fraction of rows that fail validation but keep the
@@ -65,24 +68,64 @@ export function handle(req: Request): Response {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }
 
-  let body = feed(opts);
   const headers = new Headers({
     "content-type": s.contentType,
     "content-disposition": `inline; filename="feed.${s.ext}${q.get("gzip") ? ".gz" : ""}"`,
     "cache-control": "no-store",
+    // Same params always produce the same bytes, so this validator is honest.
+    etag: `W/"${Bun.hash(url.search).toString(36)}"`,
   });
 
-  // ponytail: no Range support — generation is deterministic but offsets aren't
-  // indexed. Add when the HTTP SourceReader needs resume.
-  headers.set("accept-ranges", "none");
+  // Resume pins the etag so it can't splice two different objects together.
+  const ifMatch = req.headers.get("if-match");
+  if (ifMatch && ifMatch !== "*" && !ifMatch.split(",").some((t) => t.trim() === headers.get("etag"))) {
+    return new Response("etag mismatch", { status: 412 });
+  }
 
+  // Range needs a known total length. Only `bytes` gives one without generating
+  // the whole feed first, and gzip would move every offset anyway. Without it
+  // the response is chunked and unresumable — the degraded path, on purpose.
+  const total = q.get("gzip") || q.get("noRange") ? undefined : opts.bytes;
+  const range = total !== undefined ? parseRange(req.headers.get("range"), total) : undefined;
+  headers.set("accept-ranges", total === undefined ? "none" : "bytes");
+
+  if (range === "unsatisfiable") {
+    return new Response("range not satisfiable", {
+      status: 416,
+      headers: { "content-range": `bytes */${total}` },
+    });
+  }
+  if (range) {
+    opts.byteStart = range.start;
+    opts.byteEnd = range.end + 1;
+    headers.set("content-range", `bytes ${range.start}-${range.end}/${total}`);
+    headers.set("content-length", String(range.end - range.start + 1));
+  } else if (total !== undefined) {
+    headers.set("content-length", String(total));
+  }
+
+  let body = feed(opts);
   if (q.get("gzip")) {
     // CompressionStream's writable is typed BufferSource — wider than our chunk type.
     body = body.pipeThrough(new CompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>);
     headers.set("content-encoding", "gzip");
   }
 
-  return new Response(body, { status: status ?? 200, headers });
+  return new Response(body, { status: status ?? (range ? 206 : 200), headers });
+}
+
+/** `bytes=a-b` / `bytes=a-` / `bytes=-n`. Single range only. */
+function parseRange(
+  header: string | null,
+  total: number,
+): { start: number; end: number } | "unsatisfiable" | undefined {
+  if (!header) return undefined;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (!m[1] && !m[2])) return undefined; // malformed: ignore, send 200
+  const start = m[1] ? Number(m[1]) : total - Number(m[2]);
+  const end = m[1] ? (m[2] ? Math.min(Number(m[2]), total - 1) : total - 1) : total - 1;
+  if (start < 0 || start >= total || end < start) return "unsatisfiable";
+  return { start, end };
 }
 
 if (import.meta.main) {
