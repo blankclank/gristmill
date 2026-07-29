@@ -210,7 +210,7 @@ non-trivial — natural backpressure, readable stack traces.
   (Rust/WASM) if XML parsing dominates the profile. Emit a row per `</item>` close and drop the
   subtree immediately.
 
-#### Measured on Bun — CSV is hand-written, XML stayed on saxes
+#### Measured on Bun — both parsers ended up hand-written
 
 `bun run bench:parsers` (`packages/bench`) runs the candidates over generated feeds in 64 KB
 chunks, which is what an HTTP body actually delivers. Only streaming parsers are in it:
@@ -220,17 +220,17 @@ document in memory, and that fails the hard constraint before throughput is wort
 ```
 CSV — 200,000 rows, 53 MB       XML — 200,000 rows, 97 MB
 parser              rows/s      parser                  rows/s   usable
-uDSV                2,132k      saxophone, tags only      327k   no
-ours                1,137k      htmlparser2, tags only    226k   no
-csv-parse             144k      saxes, tags only          188k   —
-                                sax-wasm, tags only       163k   yes
-                                ours = saxes + nodes      146k   ships
+uDSV                2,104k      saxophone, tags only      346k   no
+ours                1,137k      ours                      295k   ships
+csv-parse             145k      htmlparser2, tags only    242k   no
+                                saxes, tags only          211k   —
+                                sax-wasm, tags only       166k   yes
 ```
 
-The `tags only` rows build no rows, so they measure each parser's ceiling rather
-than a candidate — `saxes, tags only` is the ceiling of what ships. `ours` is
-saxes plus the row objects, and the gap between those two is what materialising
-an `XmlNode` costs.
+The `tags only` rows build no rows — they count tag events and throw the
+document away, so they are each library's ceiling rather than a candidate. Ours
+is the only XML entry that materialises an `XmlNode` per row, and it still
+clears every ceiling but one.
 
 Both recommendations above turned out wrong, in different ways.
 
@@ -250,27 +250,63 @@ affiliate feeds, and fusing two products into one is worse than any throughput n
 same inversion the validator bench found, and for the same reason: the WASM/codegen advantage
 does not transfer to JavaScriptCore.
 
-**The two parsers that beat `saxes` both fail on semantics**, which is why it stays despite
-being third of four on speed:
+**The two libraries that beat `saxes` both fail on semantics**, which is why neither was worth
+adopting at any speed:
 
-- `saxophone` (1.74x) does not decode entities — `Steel &amp; Oak` and `caf&#233;` arrive raw,
+- `saxophone` (1.6x) does not decode entities — `Steel &amp; Oak` and `caf&#233;` arrive raw,
   and the fixture emits both. Attributes come back as an unparsed string, and malformed input
   neither errors nor finishes: the run hangs.
 - `htmlparser2` (1.2x) applies HTML error recovery even in `xmlMode`. Given
   `<item><title>dangling<item>` it invents the missing close tags rather than failing, so a
   corrupt feed yields plausible rows with silently wrong nesting. Worse than an error.
 
-So XML keeps its dependency where CSV did not. Writing one by hand is the wrong bet for the
-opposite reason to CSV: the CSV grammar is delimiters and quotes, while XML needs entities,
-CDATA, attributes, comments, PIs and strictness — and two of the three alternatives measured
-here already failed that bar.
+`fast-xml-parser`, the popular pick, is not in the table because it is not streaming: `parse()`
+takes a whole document, which fails the hard constraint before throughput matters. Measured
+anyway on 200k rows it runs 35k rows/s and 2.3 GB, or 47k rows/s if you hand it one `<item>` at
+a time — against 295k for ours. It also coerces `<id>0071</id>` to the number `71`, silently
+repairs malformed nesting, and throws outright on an element named `__proto__`, which is legal
+XML the fixture suite tests for.
 
-What was worth doing was the layer above the parser. `xmlRows` allocated per element: a frame
-object, an `Object.entries` array for elements with no attributes, an `Object.keys().length`
-array used only to test emptiness, and a `slice` per tag name. Pooling the frames, building
-nodes lazily, memoising names and testing emptiness with `node === null` moved it from 131k to
-146k rows/s, and cut peak RSS by roughly a third — 286/515/796 MB to 222/419/526 MB at
-200k/600k/1.2M rows.
+#### The first conclusion here was that XML keeps its dependency. That was wrong.
+
+The argument was that the CSV grammar is delimiters and quotes while XML needs entities, CDATA,
+attributes, comments, PIs and strictness — a real bar, and two of three alternatives failed it.
+What that reasoning missed is that the cost which mattered was never in the grammar. It was one
+allocation per element and one string per text fragment, and the throughput column barely shows
+it: garbage that dies immediately is cheap to collect. It shows up in `bench:memory` instead, as
+peak RSS climbing with feed length while the live heap stays flat (see below).
+
+So XML is ours too, on the same scanning strategy as CSV — jump to the next `<` with `indexOf`,
+slice between them, and walk character by character only inside a tag. The frame pool, lazy
+nodes and memoised names from the previous round carried over unchanged; what left was saxes
+underneath them. Roughly 300 lines, and `@gristmill/parsers` now has no runtime dependencies.
+
+Where the allocations went, given that removing them was the entire point:
+
+- Close tags compare in place against the name the start tag already interned, so unwinding an
+  element allocates nothing. One `slice` per element total, on the way in.
+- A start tag is scanned to its `>` before any state moves, so a tag split across two chunks is
+  held and re-read rather than half-applied. That is the only correctness trap in a streaming
+  tokeniser and it is worth the second pass over ~40 characters.
+- Whitespace-only text runs never become strings. In a pretty-printed feed the indentation
+  between elements is the single commonest text run, and it trims away to nothing regardless.
+- Entity decoding is skipped entirely when the run has no `&` in it, which is most of a feed.
+  The entity table is a `Map`, not an object literal, because the lookup key comes from the
+  feed: `&constructor;` on an object literal resolves to a function.
+
+Two constants keep the bounded-memory claim true when the document is hostile rather than merely
+malformed, and they are the XML spelling of CSV's `maxRowChars`. A token cap at 4M characters:
+text ends at the next `<`, so the only thing that can grow past it is an unterminated CDATA
+section or comment turning the rest of the feed into one token. A nesting cap at 256 elements:
+real feeds nest three or four deep, and `<a><a><a>…` otherwise costs a frame and a stack entry
+per element for as long as the bytes last. Both fail the run, which an unclosed tag already did —
+they only make it fail sooner, and in bounded space.
+
+Undeclared entities are left exactly as written rather than failing the run. A bare `&` in a
+product title is malformed XML and every feed ships one; trading a whole catalogue for a
+character is the wrong call, and it is the same leniency that already skips namespace
+resolution. DTD entity declarations are not expanded either, which is what makes the
+billion-laughs expansion structurally impossible here rather than merely guarded against.
 
 Treat the memory figures as directional. Peak RSS on this workload spans ±15% across identical
 runs — one arm measured five times ran 638 to 813 MB — so anything under about 20% needs
@@ -280,30 +316,45 @@ well inside that band, and separately measured a harness that buffered the whole
 bench:memory` exists so the claim is checkable: it streams, runs one process per measurement,
 and forces a collection at the end.
 
-### Bounded memory has a knee in it
+### Bounded memory, and the knee that used to be in it
 
-`bench:memory` reports two speeds because the honest answer needs both:
+`bench:memory` reports two speeds. It used to need both to tell the truth; now they agree, which
+is the result:
 
 ```
 XML          full speed             throttled to 40 MB/s   unread   retained
-  200,000   222.4 MB @ 145,871/s    113.5 MB @ 82,257/s    0.5 MB    1.2 MB
-1,200,000   525.5 MB @ 149,170/s    115.6 MB @ 81,767/s    0.5 MB    1.2 MB
+  200,000   109.5 MB @ 182,199/s    104.5 MB @ 82,281/s    0.2 MB    1.5 MB
+  600,000   117.4 MB @ 183,200/s    110.0 MB @ 81,986/s    0.3 MB    1.0 MB
+1,200,000   118.0 MB @ 180,393/s    107.2 MB @ 81,786/s    0.3 MB    1.3 MB
 ```
 
 Nothing accumulates: a forced collection at the end of a run leaves about a megabyte alive
 whatever the feed size, and the bytes fetched but not yet parsed never pass 0.5 MB, so
-backpressure holds. Below the knee peak RSS is flat across a 6x feed length. Above it,
-JavaScriptCore grows the heap because building one row object plus its strings per row outruns
-the collector — CSV stays flat at full speed while pushing *more* bytes/sec, so this is
-allocations per row, not throughput or transport.
+backpressure holds. Peak RSS is now flat across a 6x feed length at either speed.
 
-Micro-optimising past this did not work. Batching rows out 1000 at a time (removing a promise
-and a result object per row) and skipping the text concatenation and `trim()` both measured
-inside the noise, separately and together. The levers that remain are emitting fewer objects
-per row, or capping the read rate.
+On saxes the same three sizes read 222, 373 and 568 MB unthrottled and ~110 MB throttled, and
+that gap was diagnosed wrong twice. The heap is not what grows: sampled every 50k rows through a
+full run it oscillates between 3 and 60 MB and never trends, and the object count peaks around
+150k live — the collector is keeping up fine. What grows is committed pages. Freed memory goes
+back to JavaScriptCore's block allocator, which returns pages to the OS on a lazy scavenger, and
+above roughly 40 MB/s of ingest the allocation rate outruns the decommit rate, so the high-water
+mark climbs for as long as the feed lasts. It does saturate — 2.4M rows peaked at ~1000 MB and
+then stayed there for the last 750k — but where it saturates is a GC-timing artefact, and
+`bench:memory` reports peak, which only ratchets.
 
-Effect on the example, 1M rows: total 3550ms → 2071ms, 282k → 483k rows/s, peak RSS 454 MB →
-310 MB. Coercion is now the largest stage at 58%.
+This is worth knowing because every GC knob is the wrong fix and all of them measure as noise:
+`forceRAMSize` at 256 MB gave 531 MB against a 579 MB baseline, at 64 MB it gave 708 MB,
+`useConcurrentGC=false` gave 695 MB, and a forced `Bun.gc(true)` every 100k rows gave 659 MB —
+inside the ±15% run-to-run band, in both directions. The only lever that ever worked on the
+symptom was capping the read rate. The fix was to stop producing the garbage.
+
+Micro-optimising the old parser did not work either. Batching rows out 1000 at a time (removing
+a promise and a result object per row) and skipping the text concatenation and `trim()` both
+measured inside the noise, separately and together.
+
+Effect on the example, 1M rows at full speed: 9.59s → 5.71s wall, peak RSS 1010 MB → 205 MB.
+The 40 MB/s cap it used to run under is no longer worth paying for: throttled is 172 MB and
+12.59s, so the cap now buys 33 MB for 2.2x the wall clock, and the example ships uncapped.
 
 ---
 

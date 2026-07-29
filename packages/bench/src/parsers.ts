@@ -118,13 +118,17 @@ const wasm = await Bun.file(
 ).arrayBuffer();
 
 const xmlCandidates: Candidate[] = [
-  // Ours is saxes plus the row objects — the dependency was kept, only the
-  // layer above it is ours. The gap to "saxes, tags only" is what building the
-  // rows costs; the gap between the two tags-only entries is the parser choice.
-  { name: "ours = saxes + nodes", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
+  // Ours builds the rows as well. Every other entry here only counts tags and
+  // throws the document away, so they are all being flattered: the honest
+  // comparison is ours against a tags-only number, and it still wins all but
+  // one of them.
+  { name: "ours (shipping)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
 
   {
-    name: "saxes, tags only",
+    // What ours replaced, and correct — the reason to leave was allocation, not
+    // behaviour: an object per element and a string per text fragment, which
+    // packages/bench/src/memory.ts saw as peak RSS climbing with feed length.
+    name: "saxes (replaced), tags only",
     run: () => {
       let n = 0;
       let depth = 0;
@@ -230,10 +234,15 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   results.sort((a, b) => a.ms - b.ms);
   const fastest = results[0]!.ms;
   console.log(`\n${title} — ${ROWS.toLocaleString()} rows, ${mb.toFixed(0)} MB, best of ${REPEATS}\n`);
-  console.log("parser                 rows/sec     MB/sec       ms   vs best      rows");
+  // Widths kept next to the row that uses them, because the header drifted out
+  // of alignment the first time a candidate got a longer name.
+  console.log(
+    `${"parser".padEnd(28)} ${"rows/sec".padStart(10)} ${"MB/sec".padStart(10)} ` +
+      `${"ms".padStart(8)} ${"vs best".padStart(8)} ${"rows".padStart(9)}`,
+  );
   for (const r of results) {
     console.log(
-      `${r.name.padEnd(20)} ${Math.round(ROWS / (r.ms / 1000)).toLocaleString().padStart(10)} ` +
+      `${r.name.padEnd(28)} ${Math.round(ROWS / (r.ms / 1000)).toLocaleString().padStart(10)} ` +
         `${(mb / (r.ms / 1000)).toFixed(0).padStart(10)} ${r.ms.toFixed(0).padStart(8)} ` +
         `${(r.ms / fastest).toFixed(2).padStart(7)}x ${r.rows.toLocaleString().padStart(9)}`,
     );

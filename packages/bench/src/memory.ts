@@ -7,21 +7,27 @@
 //
 //   bun run bench:memory
 //
-// The answer has a knee in it, so the sweep runs at two speeds. Nothing is ever
+// It does not: every column is flat across a 6x feed length. Nothing is ever
 // retained — a full collection at the end of every run leaves ~1 MB alive, and
 // the bytes fetch has produced but the parser has not pulled never pass 0.5 MB,
-// so backpressure is doing its job. Peak RSS still climbs at full tilt, because
-// above roughly 40 MB/s the allocation rate outruns JavaScriptCore's collector
-// and the heap grows to absorb the difference. Throttled below that knee, peak
-// RSS is flat across a 6x feed length. That is the bounded-memory property; the
-// unthrottled column is what it costs to ignore it.
+// so backpressure is doing its job.
+//
+// The sweep runs at two speeds because the unthrottled column is the sensitive
+// one, and it is what caught the last regression. Peak RSS is not the live heap
+// — freed memory goes back to JavaScriptCore's allocator, which returns pages to
+// the OS lazily, so a parser that churns garbage fast enough shows up here as
+// committed pages climbing with feed length while the heap itself stays a few
+// tens of MB. That is exactly what the XML column did on saxes: 222, 373, 568 MB
+// for the three sizes, against a ~1 MB retained figure that looked perfectly
+// healthy. Throttling below the rate at which the scavenger keeps up hid it.
+// Read the two columns together or a leak-shaped allocation pattern reads clean.
 //
 // Three things this deliberately does not do, all because they measure the
 // harness rather than the parser:
 //
 //   - generate the feed in this process. It competes for the same event loop,
-//     which quietly throttles the pipeline to below the knee and makes every
-//     number look flat for the wrong reason.
+//     which quietly throttles the pipeline and makes every number look flat for
+//     the wrong reason.
 //   - buffer the feed first. At 1M XML rows the input array is 488 MB, larger
 //     than everything else in the process combined.
 //   - collect the rows. That measures an array.
@@ -35,7 +41,7 @@ import { csvRows, xmlRows } from "@gristmill/parsers";
 
 const SIZES = [200_000, 600_000, 1_200_000];
 const CHUNK = 64 * 1024; // what an HTTP body actually hands over
-/** Under the knee. Chosen so the throttled column is a flat line, not a claim. */
+/** Roughly a fast WAN feed, and slow enough for the page scavenger to keep up. */
 const THROTTLE = 40_000_000;
 
 type Format = "csv" | "xml";

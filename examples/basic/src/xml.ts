@@ -18,16 +18,14 @@ const ROWS = 1_000_000;
 const BAD = 0.001;
 const BATCH_SIZE = 1000;
 /**
- * Feed rate cap, bytes/sec. Set to undefined for full speed, and expect a very
- * different peak RSS: building one row object per row allocates faster than
- * JavaScriptCore collects, so above roughly 40 MB/s the heap grows with the
- * length of the feed rather than settling. Nothing leaks either way — a forced
- * collection leaves about a megabyte alive whatever the feed size.
- *
- * This run, 1M rows: undefined is 1018 MB at 104k rows/s, 40_000_000 is 209 MB
- * at 80k rows/s. See DESIGN.md, "Bounded memory has a knee in it".
+ * Feed rate cap, bytes/sec, for pretending the fixture is on the far end of a
+ * network. It used to be load-bearing: on the old XML parser full speed cost
+ * 1018 MB of peak RSS against 209 MB throttled, because the parser allocated
+ * faster than JavaScriptCore returned the pages. It no longer buys anything —
+ * this run, 1M rows, is 205 MB at 175k rows/s uncapped against 172 MB at 79k
+ * rows/s at 40 MB/s — so the default is off and the knob is just a knob.
  */
-const BPS: number | undefined = 40_000_000;
+const BPS: number | undefined = undefined;
 
 const fixture = await startFixture();
 // Everything CSV cannot express: a nested <shipping> group, a repeated image
