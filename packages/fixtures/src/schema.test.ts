@@ -21,6 +21,44 @@ test("unknown kinds and bad names are rejected, not guessed", () => {
   expect(() => parseFields("a:b:id")).toThrow(/expected \[name:\]kind/);
 });
 
+test("a field name cannot reach an object's prototype", () => {
+  // `nest` walks a dotted name by indexing a plain object, and at["__proto__"]
+  // is the prototype rather than a key: this wrote onto Object.prototype and
+  // silently corrupted every row the server generated afterwards.
+  expect(() => parseFields("__proto__.polluted:id")).toThrow(/reserved field name/);
+  expect(() => parseFields("a.constructor.b:id")).toThrow(/reserved field name/);
+  expect(() => parseFields("bad:id")).not.toThrow();
+  expect("polluted" in {}).toBe(false);
+});
+
+test("duplicates are caught on the columns, not just the field names", () => {
+  // Distinct names, colliding columns: four headers on a three-value row.
+  expect(() => parseFields("img:additionalImage[3],img_0:id")).toThrow(/duplicate field name: img_0/);
+});
+
+test("a field cannot be both a value and a group", async () => {
+  // Distinct columns, so the duplicate check passes them — and then nest has to
+  // make `shipping` a string and an object at once. It silently dropped
+  // whichever came first, while CSV kept both, so the same feed rendered two
+  // different row shapes depending on the format.
+  expect(() => parseFields("id,shipping:id,shipping.price:priceIso")).toThrow(
+    /shipping is also a group/,
+  );
+  expect(() => parseFields("id,shipping.price:priceIso,shipping:id")).toThrow(
+    /shipping is also a group/,
+  );
+  // Two levels down, and a prefix that is merely a substring, both still fine.
+  expect(() => parseFields("a.b.c:id,a.b:title")).toThrow(/a\.b is also a group/);
+  expect(() => parseFields("ship:id,shipping.price:priceIso")).not.toThrow();
+
+  const xml = await feedText({
+    rows: 1,
+    format: "xml",
+    schema: parseFields("id,shipping.country:countryCode,shipping.price:priceIso"),
+  });
+  expect(xml).toContain("<shipping><country>");
+});
+
 test("brand, sku, title and description describe one product", () => {
   const schema = parseFields("brand,sku,title,description,mpn");
   for (let i = 0; i < 50; i++) {
@@ -105,6 +143,54 @@ test("feed renders whatever schema it is given", async () => {
   expect(xml).not.toContain("<price>");
 });
 
+test("a repeat is n columns in CSV and n tags in XML", async () => {
+  const schema = parseFields("id,img:additionalImage[3]");
+  const row = makeRow(schema, 0, 1);
+  expect(Object.keys(row)).toEqual(["id", "img_0", "img_1", "img_2"]);
+  // Each repeat is salted by its own column name, so they differ.
+  expect(new Set([row.img_0, row.img_1, row.img_2]).size).toBe(3);
+
+  const csv = await feedText({ rows: 1, schema });
+  expect(csv.split("\n")[0]).toBe("id,img_0,img_1,img_2");
+
+  const xml = await feedText({ rows: 1, format: "xml", schema });
+  expect(xml).toContain(`<img>${row.img_0}</img><img>${row.img_1}</img><img>${row.img_2}</img>`);
+
+  expect(() => parseFields("img:additionalImage[0]")).toThrow(/count must be 1\.\.100/);
+  expect(() => parseFields("img:additionalImage[101]")).toThrow(/count must be 1\.\.100/);
+});
+
+test("a dotted name nests in JSON and XML, stays literal in CSV", async () => {
+  const schema = parseFields("id,shipping.country:countryCode,shipping.price:priceIso");
+
+  const csv = await feedText({ rows: 1, schema });
+  expect(csv.split("\n")[0]).toBe("id,shipping.country,shipping.price");
+
+  const xml = await feedText({ rows: 1, format: "xml", schema });
+  // Both fields land in one <shipping>, not two.
+  expect(xml).toContain("<shipping><country>");
+  expect(xml.match(/<shipping>/g)!.length).toBe(1);
+
+  const jsonl = await feedText({ rows: 1, format: "jsonl", schema });
+  const row = JSON.parse(jsonl) as { id: string; shipping: { country: string; price: string } };
+  expect(row.id).toBe("p-0");
+  expect(row.shipping.country).toMatch(/^[A-Z]{2}$/);
+  expect(row.shipping.price).toMatch(/^\d+(\.\d{2})? [A-Z]{3}$/);
+});
+
+test("ns prefixes every tag, undeclared, the way Merchant Center does", async () => {
+  const xml = await feedText({ rows: 1, format: "xml", ns: "g", schema: parseFields("id,title") });
+  expect(xml).toContain("<g:item><g:id>p-0</g:id><g:title>");
+  expect(xml).not.toContain("xmlns"); // real feeds don't declare it either
+});
+
+test("a field's value is unchanged by nesting or by a sibling's count", async () => {
+  // Same property the flat schema has: salted by the column's own name.
+  const plain = makeRow(parseFields("price:priceIso"), 5, 1);
+  const nested = makeRow(parseFields("img:additionalImage[2],price:priceIso"), 5, 1);
+  expect(nested.price).toBe(plain.price!);
+});
+
 test("server: fields and preset params, 400 on nonsense", async () => {
   const res = await handle(new Request("http://x/feed?rows=2&fields=id,c:countryCode,p:priceIso"));
   const [header] = (await res.text()).split("\n");
@@ -115,4 +201,8 @@ test("server: fields and preset params, 400 on nonsense", async () => {
 
   expect(handle(new Request("http://x/feed?fields=id,wat")).status).toBe(400);
   expect(handle(new Request("http://x/feed?preset=nope")).status).toBe(400);
+  // ns becomes part of every tag, so nonsense is a 400 like every other
+  // nonsense parameter — not a 200 serving `<<bad:item>`.
+  expect(handle(new Request("http://x/feed?format=xml&ns=%3Cbad")).status).toBe(400);
+  expect(handle(new Request("http://x/feed?format=xml&ns=g")).status).toBe(200);
 });

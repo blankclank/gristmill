@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { feed, type FeedOptions } from "./stream.ts";
 import { serializer, FORMATS, type FormatName } from "./formats.ts";
-import { defaultSchema, isPreset, parseFields, PRESETS } from "./schema.ts";
+import { defaultSchema, isName, isPreset, parseFields, PRESETS } from "./schema.ts";
 import { KIND_NAMES } from "./fields.ts";
 
 const USAGE = `gristmill fixture feed server
@@ -9,13 +9,19 @@ const USAGE = `gristmill fixture feed server
 GET /feed?<params>          stream a generated feed
 GET /                       this help
 
-  fields=id,title,priceIso    the row shape. Entry syntax: [name:]kind
+  fields=id,title,priceIso    the row shape. Entry syntax: [name:]kind[count]
                               e.g. fields=sku:id,net:priceDot,gross:priceComma
+                              a dotted name nests in JSON/XML and stays a
+                              literal column in CSV: shipping.country
+                              a count repeats: img:additionalImage[3], which
+                              CSV writes as img_0,img_1,img_2
   preset=${Object.keys(PRESETS).join("|")}
                               a named field list (default: legacy)
 
   format=${FORMATS.join("|")}   (default csv)
   delimiter=;                 override/define the delimiter (required for dsv)
+  ns=g                        XML only: prefix every tag, as Merchant Center
+                              does. Undeclared, exactly like the real thing
   rows=100000                 row count (default 1000)
   bytes=5000000               produce exactly N bytes instead of N rows. Also what
                               enables Content-Length + Range/206 (offsets need a
@@ -48,6 +54,15 @@ zero decimal places is where naive price coercion breaks.
 
 const num = (v: string | null) => (v === null || v === "" ? undefined : Number(v));
 
+/** Same rule as a field name: it becomes part of a tag. */
+function nsFrom(q: URLSearchParams): string | undefined {
+  const ns = q.get("ns");
+  if (!ns) return undefined;
+  // Serving `<<bad:item>` with a 200 would make the caller debug their parser.
+  if (!isName(ns)) throw new Error(`invalid ns: ${ns}`);
+  return ns;
+}
+
 function schemaFrom(q: URLSearchParams) {
   const fields = q.get("fields");
   if (fields) return parseFields(fields);
@@ -63,6 +78,7 @@ function options(q: URLSearchParams): FeedOptions {
     format: (q.get("format") ?? "csv") as FormatName,
     delimiter: q.get("delimiter") ?? undefined,
     schema: schemaFrom(q),
+    ns: nsFrom(q),
     rows: num(q.get("rows")),
     bytes: num(q.get("bytes")),
     from: num(q.get("from")),

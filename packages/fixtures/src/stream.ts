@@ -6,6 +6,8 @@ export type FeedOptions = {
   delimiter?: string;
   /** Field list. Defaults to the legacy 13-column product shape. */
   schema?: Schema;
+  /** XML only: prefix every tag, the way Merchant Center prefixes with `g`. */
+  ns?: string;
   /** Row count. Ignored when `bytes` is set. */
   rows?: number;
   /** Produce exactly this many bytes. Wins over `rows`. Last row may be torn. */
@@ -52,10 +54,10 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   const {
     format = "csv", delimiter, rows = 1000, bytes, from = 0, seed = 1,
     bad = 0, broken = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
-    byteStart = 0, byteEnd, schema = defaultSchema(),
+    byteStart = 0, byteEnd, schema = defaultSchema(), ns,
   } = opts;
 
-  const s = serializer(format, schema, delimiter);
+  const s = serializer(format, schema, delimiter, ns);
   let index = from;
   let emitted = 0;
   let produced = 0; // absolute bytes generated, before windowing
