@@ -78,9 +78,6 @@
     "packages/parsers": {
       "name": "@gristmill/parsers",
       "version": "0.0.0",
-      "dependencies": {
-        "saxes": "^6.0.0",
-      },
       "devDependencies": {
         "@gristmill/fixtures": "workspace:*",
       },

@@ -123,6 +123,83 @@ test("CDATA and escaped entities come back as text", async () => {
   expect(rows[0]!.b).toBe("Steel & Oak");
 });
 
+test("comments, processing instructions and a DOCTYPE are skipped", async () => {
+  const rows = await parse(
+    `<?xml version="1.0"?><!DOCTYPE feed SYSTEM "f.dtd" [<!ENTITY x "no">]>` +
+      `<feed><!-- a > inside a comment --><item><a>1</a><?php die() ?><b>2</b></item></feed>`,
+  );
+  expect(rows).toEqual([{ a: "1", b: "2" }]);
+});
+
+test("numeric character references decode, decimal and hex", async () => {
+  const rows = await parse(
+    `<f><item><a>caf&#233;</a><b>caf&#xE9;</b><c>&#128512;</c></item></f>`,
+  );
+  expect(rows[0]).toEqual({ a: "café", b: "café", c: "😀" });
+});
+
+test("an entity nobody declared stays exactly as written", async () => {
+  // Bare `&` is malformed XML and every feed ships it. Failing a whole
+  // catalogue over one character is the wrong trade, and inventing a value for
+  // `&nbsp;` in a price field is a worse one.
+  const rows = await parse(
+    `<f><item><a>Tom &amp; Jerry</a><b>M&S</b><c>a&nbsp;b</c>` +
+      // The lookup is a Map for this reason: on an object literal these two
+      // resolve to a function and a prototype.
+      `<d>&constructor;&__proto__;</d></item></f>`,
+  );
+  expect(rows[0]).toEqual({ a: "Tom & Jerry", b: "M&S", c: "a&nbsp;b", d: "&constructor;&__proto__;" });
+});
+
+test("attributes take either quote, and a > inside one is not the tag end", async () => {
+  const rows = await parse(`<f><item a='one' b="x>y" c="&amp;" d = "spaced"/></f>`);
+  expect(rows).toEqual([{ "@a": "one", "@b": "x>y", "@c": "&", "@d": "spaced" }]);
+});
+
+test("mixed content keeps the spacing between its children", async () => {
+  const rows = await parse(`<f><item><a>one <b/> two</a></item></f>`);
+  expect((rows[0]!.a as Record<string, string>)["#text"]).toBe("one  two");
+});
+
+test.each([
+  ["a close tag that closes nothing", `<f><item><a>1</b></item></f>`],
+  ["a close tag for an element that never opened", `<f><item></a></item></f>`],
+  ["a close tag past the root", `<f><item/></f></f>`],
+  ["a bare < in text", `<f><item><a>2 < 3</a></item></f>`],
+  ["an attribute with no value", `<f><item a><b>1</b></item></f>`],
+  ["an unquoted attribute value", `<f><item a=1><b>1</b></item></f>`],
+  ["an attribute with no name", `<f><item ="1"><b>1</b></item></f>`],
+  ["an element with no name", `<f><item>< a>1</a></item></f>`],
+  ["an unterminated comment", `<f><item><!-- forever</f>`],
+  ["an unterminated CDATA section", `<f><item><![CDATA[forever</f>`],
+  ["input that ends inside a tag", `<f><item><a`],
+  ["input that ends with elements open", `<f><item><a>1</a>`],
+  ["nesting with no bottom", `<f>${"<a>".repeat(300)}`],
+])("fatal: %s", async (_, doc) => {
+  await expect(parse(doc)).rejects.toThrow();
+});
+
+test("a token that never ends is dropped rather than buffered forever", async () => {
+  // The two bounded-memory guards, and the only paths where this parser gives
+  // up on input that is still arriving. Both are the XML spelling of the CSV
+  // parser's maxRowChars: without them one unclosed construct turns the rest of
+  // a 40 GB feed into a single token, or a single stack.
+  const forever = (head: string, piece: string) => {
+    let n = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(c) {
+        // Well past the 4 MB token cap, and never a boundary in sight.
+        if (n++ > 200) return c.error(new Error("parser kept reading"));
+        c.enqueue(new TextEncoder().encode(n === 1 ? head : piece.repeat(65536)));
+      },
+    });
+  };
+  await expect(collect(xmlRows(forever(`<f><item><a><![CDATA[`, "x")))).rejects.toThrow(
+    /no token boundary/,
+  );
+  await expect(collect(xmlRows(forever(`<f><item>`, "<a>")))).rejects.toThrow(/nested deeper/);
+});
+
 test("malformed XML fails the run rather than truncating it", async () => {
   // An unclosed <item> swallows every element after it, so there is no honest
   // row count to return — unlike CSV, where the next line stands on its own.
@@ -135,5 +212,29 @@ test("the result is identical whatever the chunk boundaries are", async () => {
   expect(whole.length).toBe(30);
   for (const size of [1, 2, 7, 64, 997]) {
     expect(await parse(text, undefined, size), `chunk size ${size}`).toEqual(whole);
+  }
+});
+
+test("every token survives being cut in half, at every offset", async () => {
+  // The fixture feed is elements, text and attributes only. This one is the
+  // rest of the grammar, and a token held for the next chunk is the one thing
+  // in the parser that can silently run twice — so every construct is split at
+  // every character rather than at a few sampled sizes.
+  const doc =
+    `<?xml version="1.0"?><!DOCTYPE f [<!ENTITY e "x">]><f><!--c--><item id="1">` +
+    `<a>caf&#233; &amp; bar</a><b><![CDATA[<raw> & co]]></b><c x='>'/><d><e>1</e><e>2</e></d>` +
+    `</item></f>`;
+  const whole = await parse(doc, undefined, 1 << 20);
+  expect(whole).toEqual([
+    {
+      "@id": "1",
+      a: "café & bar",
+      b: "<raw> & co",
+      c: { "@x": ">" },
+      d: { e: ["1", "2"] },
+    },
+  ]);
+  for (let size = 1; size <= doc.length; size++) {
+    expect(await parse(doc, undefined, size), `chunk size ${size}`).toEqual(whole);
   }
 });
