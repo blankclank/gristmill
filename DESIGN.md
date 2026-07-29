@@ -219,11 +219,18 @@ document in memory, and that fails the hard constraint before throughput is wort
 
 ```
 CSV — 200,000 rows, 53 MB       XML — 200,000 rows, 97 MB
-parser              rows/s      parser                 rows/s
-uDSV                2,132k      saxes, count only        197k
-ours                1,137k      sax-wasm, count only     170k
-csv-parse             144k      ours (saxes + nodes)     131k
+parser              rows/s      parser                  rows/s   usable
+uDSV                2,132k      saxophone, tags only      327k   no
+ours                1,137k      htmlparser2, tags only    226k   no
+csv-parse             144k      saxes, tags only          188k   —
+                                sax-wasm, tags only       163k   yes
+                                ours = saxes + nodes      146k   ships
 ```
+
+The `tags only` rows build no rows, so they measure each parser's ceiling rather
+than a candidate — `saxes, tags only` is the ceiling of what ships. `ours` is
+saxes plus the row objects, and the gap between those two is what materialising
+an `XmlNode` costs.
 
 Both recommendations above turned out wrong, in different ways.
 
@@ -241,8 +248,59 @@ affiliate feeds, and fusing two products into one is worse than any throughput n
 
 **`sax-wasm` is 1.2x *slower* than `saxes` here**, against a published 1.6x win on V8 — the
 same inversion the validator bench found, and for the same reason: the WASM/codegen advantage
-does not transfer to JavaScriptCore. XML stays on `saxes`, and a hand-written XML parser is not
-worth writing, because unlike CSV the dependency is already the fast option.
+does not transfer to JavaScriptCore.
+
+**The two parsers that beat `saxes` both fail on semantics**, which is why it stays despite
+being third of four on speed:
+
+- `saxophone` (1.74x) does not decode entities — `Steel &amp; Oak` and `caf&#233;` arrive raw,
+  and the fixture emits both. Attributes come back as an unparsed string, and malformed input
+  neither errors nor finishes: the run hangs.
+- `htmlparser2` (1.2x) applies HTML error recovery even in `xmlMode`. Given
+  `<item><title>dangling<item>` it invents the missing close tags rather than failing, so a
+  corrupt feed yields plausible rows with silently wrong nesting. Worse than an error.
+
+So XML keeps its dependency where CSV did not. Writing one by hand is the wrong bet for the
+opposite reason to CSV: the CSV grammar is delimiters and quotes, while XML needs entities,
+CDATA, attributes, comments, PIs and strictness — and two of the three alternatives measured
+here already failed that bar.
+
+What was worth doing was the layer above the parser. `xmlRows` allocated per element: a frame
+object, an `Object.entries` array for elements with no attributes, an `Object.keys().length`
+array used only to test emptiness, and a `slice` per tag name. Pooling the frames, building
+nodes lazily, memoising names and testing emptiness with `node === null` moved it from 131k to
+146k rows/s, and cut peak RSS by roughly a third — 286/515/796 MB to 222/419/526 MB at
+200k/600k/1.2M rows.
+
+Treat the memory figures as directional. Peak RSS on this workload spans ±15% across identical
+runs — one arm measured five times ran 638 to 813 MB — so anything under about 20% needs
+repeats before it means anything. Two earlier rounds of this investigation reported differences
+well inside that band, and separately measured a harness that buffered the whole feed into a
+`Uint8Array` before parsing, which put the input array itself in every number. `bun run
+bench:memory` exists so the claim is checkable: it streams, runs one process per measurement,
+and forces a collection at the end.
+
+### Bounded memory has a knee in it
+
+`bench:memory` reports two speeds because the honest answer needs both:
+
+```
+XML          full speed             throttled to 40 MB/s   unread   retained
+  200,000   222.4 MB @ 145,871/s    113.5 MB @ 82,257/s    0.5 MB    1.2 MB
+1,200,000   525.5 MB @ 149,170/s    115.6 MB @ 81,767/s    0.5 MB    1.2 MB
+```
+
+Nothing accumulates: a forced collection at the end of a run leaves about a megabyte alive
+whatever the feed size, and the bytes fetched but not yet parsed never pass 0.5 MB, so
+backpressure holds. Below the knee peak RSS is flat across a 6x feed length. Above it,
+JavaScriptCore grows the heap because building one row object plus its strings per row outruns
+the collector — CSV stays flat at full speed while pushing *more* bytes/sec, so this is
+allocations per row, not throughput or transport.
+
+Micro-optimising past this did not work. Batching rows out 1000 at a time (removing a promise
+and a result object per row) and skipping the text concatenation and `trim()` both measured
+inside the noise, separately and together. The levers that remain are emitting fewer objects
+per row, or capping the read rate.
 
 Effect on the example, 1M rows: total 3550ms → 2071ms, 282k → 483k rows/s, peak RSS 454 MB →
 310 MB. Coercion is now the largest stage at 58%.

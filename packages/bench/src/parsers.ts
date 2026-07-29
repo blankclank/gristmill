@@ -17,6 +17,10 @@ import { parse as csvParse } from "csv-parse/stream";
 import { inferSchema, initParser } from "udsv";
 import { SaxesParser } from "saxes";
 import { SaxEventType, SAXParser } from "sax-wasm";
+import { Parser as HtmlParser } from "htmlparser2";
+// Ships no types. Kept in the table as a documented rejection, not a candidate.
+// @ts-expect-error -- no declaration file
+import Saxophone from "saxophone";
 import { csvRows, xmlRows } from "@gristmill/parsers";
 import { feed } from "@gristmill/fixtures";
 
@@ -83,9 +87,9 @@ const countCsvParse = async () => {
 };
 
 const csvCandidates: Candidate[] = [
-  { name: "csv-parse (current)", run: countCsvParse },
+  { name: "csv-parse (replaced)", run: countCsvParse },
 
-  { name: "ours", run: () => countOurs(csvRows(bytesStream(csvBytes))) },
+  { name: "ours (shipping)", run: () => countOurs(csvRows(bytesStream(csvBytes))) },
 
   {
     name: "uDSV",
@@ -114,13 +118,13 @@ const wasm = await Bun.file(
 ).arrayBuffer();
 
 const xmlCandidates: Candidate[] = [
-  // Ours builds an XmlNode per row; the two below only count tags. The gap
-  // between this and "saxes, count only" is what the row objects cost, and the
-  // gap between the two count-only entries is the parser choice.
-  { name: "ours (saxes)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
+  // Ours is saxes plus the row objects — the dependency was kept, only the
+  // layer above it is ours. The gap to "saxes, tags only" is what building the
+  // rows costs; the gap between the two tags-only entries is the parser choice.
+  { name: "ours = saxes + nodes", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
 
   {
-    name: "saxes, count only",
+    name: "saxes, tags only",
     run: () => {
       let n = 0;
       let depth = 0;
@@ -136,7 +140,54 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    name: "sax-wasm, count only",
+    // Faster than saxes and unusable: in xmlMode it still applies HTML error
+    // recovery, so `<item><title>dangling<item>` is repaired by inventing the
+    // close tags (id,id,item,title,item,feed) instead of failing. A corrupt
+    // feed would yield plausible rows with silently wrong nesting.
+    name: "htmlparser2, tags only",
+    run: () => {
+      let n = 0;
+      let depth = 0;
+      const parser = new HtmlParser(
+        {
+          onopentagname: () => {
+            if (++depth === 2) n++;
+          },
+          onclosetag: () => depth--,
+        },
+        { xmlMode: true },
+      );
+      for (const chunk of chunks(xmlBytes)) parser.write(decoder.decode(chunk, { stream: true }));
+      parser.end();
+      return n;
+    },
+  },
+
+  {
+    // The fastest thing measured here and the least usable: it does not decode
+    // entities (`Steel &amp; Oak` and `caf&#233;` arrive raw), hands attributes
+    // back as an unparsed string, and on malformed input it neither errors nor
+    // finishes — the run hangs.
+    name: "saxophone, tags only",
+    run: () =>
+      new Promise<number>((resolve, reject) => {
+        let n = 0;
+        let depth = 0;
+        const parser = new Saxophone();
+        parser.on("tagopen", (tag: { isSelfClosing: boolean }) => {
+          if (++depth === 2) n++;
+          if (tag.isSelfClosing) depth--;
+        });
+        parser.on("tagclose", () => depth--);
+        parser.on("error", reject);
+        parser.on("finish", () => resolve(n));
+        for (const chunk of chunks(xmlBytes)) parser.write(decoder.decode(chunk, { stream: true }));
+        parser.end();
+      }),
+  },
+
+  {
+    name: "sax-wasm, tags only",
     run: async () => {
       let n = 0;
       let depth = 0;

@@ -32,9 +32,11 @@ Later: `adapter-node/` (the benchmark target), `examples/s3-kafka`.
 bun install
 bun test
 bun run typecheck
-bun run example          # fetch a generated feed, parse it, print counts
+bun run example:csv      # fetch a generated feed, parse it, print counts
+bun run example:xml      # the same schema and sink, fed by nested XML
 bun run bench:validators # Standard Schema implementations on JavaScriptCore
 bun run bench:parsers    # CSV and XML parsers, in 64 KB chunks
+bun run bench:memory     # peak RSS against feed length — the bounded-memory claim
 ```
 
 ## Fixture server
@@ -46,6 +48,7 @@ on request — throttle, stall, truncate mid-stream, or emit rows that fail vali
 bun run fixtures                       # http://localhost:8787
 curl localhost:8787/                   # full param reference
 curl 'localhost:8787/feed?rows=1000000&format=xml&bps=2000000&bad=0.001'
+curl 'localhost:8787/feed?rows=5&format=xml&ns=g&fields=id,shipping.price:priceIso,img:additionalImage[3]'
 ```
 
 Same params always produce byte-identical output, and a field's value depends only on its own

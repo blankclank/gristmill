@@ -1,0 +1,149 @@
+#!/usr/bin/env bun
+// Does a parser's footprint depend on how long the feed is?
+//
+// The claim the whole project rests on is that it does not: a 40 GB feed costs
+// the same as a 40 MB one, because nothing accumulates. This is the check that
+// fails if that stops being true.
+//
+//   bun run bench:memory
+//
+// The answer has a knee in it, so the sweep runs at two speeds. Nothing is ever
+// retained — a full collection at the end of every run leaves ~1 MB alive, and
+// the bytes fetch has produced but the parser has not pulled never pass 0.5 MB,
+// so backpressure is doing its job. Peak RSS still climbs at full tilt, because
+// above roughly 40 MB/s the allocation rate outruns JavaScriptCore's collector
+// and the heap grows to absorb the difference. Throttled below that knee, peak
+// RSS is flat across a 6x feed length. That is the bounded-memory property; the
+// unthrottled column is what it costs to ignore it.
+//
+// Three things this deliberately does not do, all because they measure the
+// harness rather than the parser:
+//
+//   - generate the feed in this process. It competes for the same event loop,
+//     which quietly throttles the pipeline to below the knee and makes every
+//     number look flat for the wrong reason.
+//   - buffer the feed first. At 1M XML rows the input array is 488 MB, larger
+//     than everything else in the process combined.
+//   - collect the rows. That measures an array.
+//
+// Every size runs in a fresh child process: peak RSS never comes back down, so
+// two runs in one process measure the first plus the second, which is how a
+// monotonic series can look like growth when it is only accumulation.
+
+import { heapStats } from "bun:jsc";
+import { csvRows, xmlRows } from "@gristmill/parsers";
+
+const SIZES = [200_000, 600_000, 1_200_000];
+const CHUNK = 64 * 1024; // what an HTTP body actually hands over
+/** Under the knee. Chosen so the throttled column is a flat line, not a claim. */
+const THROTTLE = 40_000_000;
+
+type Format = "csv" | "xml";
+const mb = (n: number) => +(n / 1e6).toFixed(1);
+
+/** One measurement, in this process. Invoked as a child; see below. */
+async function measure(format: Format, url: string) {
+  const body = (await fetch(url)).body!;
+
+  // Re-chunked exactly as core's `chunkBytes` does, so the number reflects the
+  // pipeline rather than whatever size fetch happened to coalesce into.
+  let unread = 0;
+  let peakUnread = 0;
+  let carry: Uint8Array | null = null;
+  let at = 0;
+  const up = body.getReader();
+  const source = new ReadableStream<Uint8Array>({
+    async pull(c) {
+      if (carry === null) {
+        const { done, value } = await up.read();
+        if (done) return c.close();
+        unread += value.byteLength;
+        carry = value;
+        at = 0;
+      }
+      const end = Math.min(at + CHUNK, carry.byteLength);
+      c.enqueue(carry.subarray(at, end));
+      unread -= end - at;
+      if (unread > peakUnread) peakUnread = unread;
+      at = end;
+      if (at >= carry.byteLength) carry = null;
+    },
+  });
+
+  let peakRss = 0;
+  let rows = 0;
+  const reader = (format === "csv" ? csvRows : xmlRows)(source).getReader();
+  const t = Bun.nanoseconds();
+  for (;;) {
+    const { done } = await reader.read();
+    if (done) break;
+    rows++;
+    if (rows % 2000 === 0) peakRss = Math.max(peakRss, process.memoryUsage.rss());
+  }
+  const ms = (Bun.nanoseconds() - t) / 1e6;
+
+  // Every row has been read and dropped, so whatever survives a full collection
+  // is genuinely still referenced by the parser.
+  Bun.gc(true);
+  return {
+    rows,
+    peakRssMb: mb(peakRss),
+    peakUnreadMb: mb(peakUnread),
+    retainedMb: mb(heapStats().heapSize),
+    rowsPerSec: Math.round(rows / (ms / 1000)),
+  };
+}
+
+const [, , childFormat, childUrl] = Bun.argv;
+if (childFormat) {
+  console.log(JSON.stringify(await measure(childFormat as Format, childUrl!)));
+} else {
+  const server = Bun.resolveSync("@gristmill/fixtures/server", import.meta.dir);
+  const port = 8000 + Math.floor(Math.random() * 1000);
+  const origin = `http://localhost:${port}`;
+  const proc = Bun.spawn(["bun", "run", server], {
+    env: { ...process.env, PORT: String(port) },
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  for (let i = 0; i < 100; i++) {
+    try {
+      await fetch(`${origin}/`);
+      break;
+    } catch {
+      await Bun.sleep(20);
+    }
+  }
+
+  const run = async (format: Format, rows: number, bps?: number) => {
+    const url =
+      `${origin}/feed?rows=${rows}&format=${format}` + (bps === undefined ? "" : `&bps=${bps}`);
+    const out = await new Response(
+      Bun.spawn(["bun", "run", import.meta.path, format, url], { stdout: "pipe" }).stdout,
+    ).text();
+    return JSON.parse(out) as Awaited<ReturnType<typeof measure>>;
+  };
+
+  console.log(
+    `Bun ${Bun.version} (JavaScriptCore), ${CHUNK / 1024} KB chunks, over HTTP, ` +
+      `one process per measurement`,
+  );
+  for (const format of ["csv", "xml"] as Format[]) {
+    console.log(`\n${format.toUpperCase()}\n`);
+    console.log(
+      "     rows   full speed             throttled to 40 MB/s      unread   retained",
+    );
+    for (const rows of SIZES) {
+      const fast = await run(format, rows);
+      const slow = await run(format, rows, THROTTLE);
+      const cell = (r: Awaited<ReturnType<typeof measure>>) =>
+        `${`${r.peakRssMb} MB`.padStart(9)} @ ${r.rowsPerSec.toLocaleString().padStart(7)}/s`;
+      console.log(
+        `${rows.toLocaleString().padStart(9)}   ${cell(fast)}   ${cell(slow)}   ` +
+          `${`${Math.max(fast.peakUnreadMb, slow.peakUnreadMb)} MB`.padStart(7)}   ` +
+          `${`${Math.max(fast.retainedMb, slow.retainedMb)} MB`.padStart(8)}`,
+      );
+    }
+  }
+  proc.kill();
+}

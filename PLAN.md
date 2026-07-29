@@ -238,7 +238,12 @@ tenant, which makes the sink's element type a property of whoever sent the feed.
    benchmark said not to bother choosing: validation is 1% of a run, and every compiled
    validator lands within 2x on JavaScriptCore. See DESIGN.md. The example ships Zod v4 on
    ergonomics, which cost 1% -> 10% of the run and reads better for it.
-4. XML parser + nesting/repetition in fixtures (thread 1 phase 2 + thread 3) together.
+4. ~~XML parser + nesting/repetition in fixtures (thread 1 phase 2 + thread 3) together.~~ Done.
+   `xmlRows` returns `XmlNode`; the fixture emits dotted nesting, `[n]` repeats and `?ns=g`, so
+   the round trip is tested against generated input rather than hand-written strings. CSV is
+   hand-written now — `csv-parse` measured 7.9x slower on JavaScriptCore, see DESIGN.md.
+   `examples/basic` runs the same schema and sink over both formats, differing only in
+   `normalize`, which is the claim thread 3 makes.
 
 ## After that
 

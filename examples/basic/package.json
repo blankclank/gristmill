@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "bun run src/index.ts"
+    "start:csv": "bun run src/csv.ts",
+    "start:xml": "bun run src/xml.ts"
   },
   "dependencies": {
     "@gristmill/adapter-bun": "workspace:*",
