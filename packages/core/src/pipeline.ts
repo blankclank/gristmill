@@ -18,6 +18,27 @@ type Common<Raw> = {
   /** Bytes in, rows out. One per format; see @gristmill/parsers. */
   parse: (bytes: ReadableStream<Uint8Array>, ctx: Ctx) => ReadableStream<Raw>;
   batchSize?: number;
+  /**
+   * Cap on the bytes handed to `parse` per read. Default 64 KiB.
+   *
+   * A source is free to answer a read with whatever it has: `fetch` coalesces,
+   * and against a fast server it returns megabytes however the server wrote
+   * them. Nothing overflows, but every stage downstream sizes its working set
+   * to one chunk — a parser decodes it into a string twice its width — so the
+   * chunk, not the batch, is what a read costs.
+   *
+   * The effect is modest and the default is not a cliff. 500k XML rows, one
+   * process per size, changing nothing else: 16 KiB -> 144 MB, 64 KiB -> 154 MB,
+   * 512 KiB -> 170 MB, 4.6 MB -> 170 MB and 12% slower. What it really buys is
+   * that the number is ours rather than the server's — a source answering with
+   * 50 MB writes cannot decide this process's working set.
+   *
+   * Splitting costs nothing: the slices are views on the source's buffer.
+   *
+   * Must be at least one byte. Zero would hand `parse` an empty slice without
+   * ever advancing, which is a hang rather than a slow run.
+   */
+  chunkBytes?: number;
   logger?: Logger;
   /** Return the report without logging it. */
   quiet?: boolean;
@@ -76,7 +97,11 @@ export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 // Overloads rather than a bare union: a union of object types does not give the
 // sink's parameter a contextual type, so every caller would have to annotate it.
 export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
-  const { source, ref, parse, normalize, schema, batchSize = 1000, sampleIssues = 500 } = opts;
+  const {
+    source, ref, parse, normalize, schema,
+    batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,
+  } = opts;
+  if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
   // The overloads above already proved sink matches whatever ran last.
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? (opts.quiet ? noopLogger : createLogger())).child({ uri: ref.uri });
@@ -127,15 +152,27 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   // answer to "we asked for bytes, how long until they arrived". `pull` is not
   // called while the consumer is busy or full, so backpressure stays out of it.
   const source_ = body.getReader();
+  /** The part of the last read not handed downstream yet. See `chunkBytes`. */
+  let carry: Uint8Array | null = null;
+  let carryAt = 0;
+
   const counted = new ReadableStream<Uint8Array>({
     async pull(c) {
-      pullStartedAt = metrics.now();
-      const { done, value } = await source_.read();
-      chargeFetch(metrics.now());
-      pullStartedAt = null;
-      if (done) return c.close();
-      bytes += value.byteLength;
-      c.enqueue(value);
+      if (carry === null) {
+        pullStartedAt = metrics.now();
+        const { done, value } = await source_.read();
+        chargeFetch(metrics.now());
+        pullStartedAt = null;
+        if (done) return c.close();
+        // Counted once, where the bytes actually arrived.
+        bytes += value.byteLength;
+        carry = value;
+        carryAt = 0;
+      }
+      const end = Math.min(carryAt + chunkBytes, carry.byteLength);
+      c.enqueue(carry.subarray(carryAt, end));
+      carryAt = end;
+      if (carryAt >= carry.byteLength) carry = null;
     },
     cancel: (reason) => source_.cancel(reason),
   });

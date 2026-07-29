@@ -46,6 +46,10 @@ export function httpSource(): SourceReader {
         throw new RangeUnsupported(ref.uri);
       }
       if (!res.ok) throw new Error(`GET ${ref.uri} -> ${res.status}`);
+      // Handed over as fetch produced it. `fetch` coalesces — a read can answer
+      // with megabytes regardless of how the server wrote them — and capping
+      // that is core's job, not this adapter's: every source has the same
+      // problem and the budget belongs next to batchSize. See `chunkBytes`.
       if (!res.body) throw new Error(`GET ${ref.uri} -> no body`);
       return res.body;
     },

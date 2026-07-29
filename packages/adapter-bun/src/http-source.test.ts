@@ -49,24 +49,25 @@ test("open: range against a no-Range server throws instead of restarting silentl
   // The dangerous case: server returns 200 + full body, caller thinks it got
   // bytes from the offset, every row before it lands twice.
   const ref = { kind: "http", uri: uri("rows=1000") } as const;
-  expect(src.open(ref, { start: 5000 })).rejects.toThrow(RangeUnsupported);
+  await expect(src.open(ref, { start: 5000 })).rejects.toThrow(RangeUnsupported);
   // Same source without a range is fine — degrade to restart-from-zero.
   expect((await drain(await src.open(ref))).byteLength).toBeGreaterThan(0);
 });
 
 test("open: 416 when the range is past the end", async () => {
-  expect(src.open({ kind: "http", uri: uri("bytes=1000") }, { start: 5000 }))
-    .rejects.toThrow(/416/);
+  await expect(src.open({ kind: "http", uri: uri("bytes=1000") }, { start: 5000 })).rejects.toThrow(
+    /416/,
+  );
 });
 
 test("open: etag mismatch is refused, match is served", async () => {
   const ref = { kind: "http", uri: uri("bytes=1000") } as const;
   const { etag } = await src.stat(ref);
 
-  expect(src.open({ ...ref, etag: 'W/"stale"' })).rejects.toThrow(SourceChanged);
+  await expect(src.open({ ...ref, etag: 'W/"stale"' })).rejects.toThrow(SourceChanged);
   expect((await drain(await src.open({ ...ref, etag }))).byteLength).toBe(1000);
 });
 
 test("open: server error surfaces", async () => {
-  expect(src.open({ kind: "http", uri: uri("status=503") })).rejects.toThrow(/503/);
+  await expect(src.open({ kind: "http", uri: uri("status=503") })).rejects.toThrow(/503/);
 });

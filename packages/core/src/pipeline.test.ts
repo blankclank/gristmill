@@ -107,7 +107,7 @@ test("ctx.count lands in the returned report", async () => {
 });
 
 test("a failing sink surfaces instead of being swallowed", async () => {
-  expect(
+  await expect(
     run({
       source: memorySource(rowsText(5000)),
       ref,
@@ -408,4 +408,56 @@ test("time-to-first-row is the first row, not the first batch", async () => {
   expect(report.phases.normalize!.ms).toBeGreaterThan(100);
   // Well inside one batch's normalize: taking it at flush time cannot land here.
   expect(report.timeToFirstRowMs).toBeLessThan(50);
+});
+
+test("chunkBytes caps what parse is handed, whatever the source answers with", async () => {
+  // The source hands over the whole feed in one read, which is what fetch does
+  // against a fast server. Without the cap, every stage downstream sizes its
+  // working set to that, not to chunkBytes.
+  const text = rowsText(500);
+  const total = new TextEncoder().encode(text).byteLength;
+  const sizes: number[] = [];
+  const spy = (bytes: ReadableStream<Uint8Array>) =>
+    lines(
+      bytes.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, c) {
+            sizes.push(chunk.byteLength);
+            c.enqueue(chunk);
+          },
+        }),
+      ),
+    );
+
+  const report = await run({
+    source: memorySource(text, total), // one read, entire feed
+    ref,
+    parse: spy,
+    chunkBytes: 256,
+    quiet: true,
+    sink: () => {},
+  });
+
+  expect(report.rows).toBe(500);
+  expect(report.bytes).toBe(total); // counted where they arrived, not per slice
+  expect(Math.max(...sizes)).toBe(256);
+  expect(sizes.length).toBe(Math.ceil(total / 256));
+});
+
+test("a chunkBytes that cannot make progress is refused, not hung", async () => {
+  // end = min(carryAt + 0, len) === carryAt, so pull enqueues an empty view and
+  // never advances: 100,000 empty chunks and still going, in a run that has no
+  // way to fail on its own.
+  for (const chunkBytes of [0, -1, NaN]) {
+    await expect(
+      run({
+        source: memorySource(rowsText(10)),
+        ref,
+        parse: lines,
+        chunkBytes,
+        quiet: true,
+        sink: () => {},
+      }),
+    ).rejects.toThrow(/chunkBytes must be at least 1/);
+  }
 });
