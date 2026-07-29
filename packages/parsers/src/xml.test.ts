@@ -1,27 +1,7 @@
 import { expect, test } from "bun:test";
-import { feed } from "@gristmill/fixtures";
-import { xmlRows, type XmlNode } from "./xml.ts";
-
-const collect = async (s: ReadableStream<XmlNode>) => {
-  const out: XmlNode[] = [];
-  const r = s.getReader();
-  for (;;) {
-    const { done, value } = await r.read();
-    if (done) return out;
-    out.push(value);
-  }
-};
-
-const chunked = (text: string, size = 4096): ReadableStream<Uint8Array> => {
-  const bytes = new TextEncoder().encode(text);
-  let at = 0;
-  return new ReadableStream({
-    pull(c) {
-      if (at >= bytes.byteLength) return c.close();
-      c.enqueue(bytes.subarray(at, (at += size)));
-    },
-  });
-};
+import { feed, parseFields } from "@gristmill/fixtures";
+import { xmlRows } from "./xml.ts";
+import { chunked, collect } from "./testing.ts";
 
 const parse = (text: string, opts?: Parameters<typeof xmlRows>[1], size = 4096) =>
   collect(xmlRows(chunked(text, size), opts));
@@ -31,6 +11,20 @@ test("rows come out of the fixture feed", async () => {
   expect(rows.length).toBe(200);
   expect(rows[0]!.id).toBe("p-0");
   expect(rows[0]!.currency).toBeString();
+});
+
+test("the generator's nesting, repeats and namespace read back", async () => {
+  // The round trip is the point: the fixture emits the three shapes a flat feed
+  // can't express, and the parser has to hand them back intact.
+  const schema = parseFields("id,shipping.country:countryCode,img:additionalImage[2]");
+  const rows = await collect(xmlRows(feed({ rows: 5, format: "xml", ns: "g", schema })));
+
+  expect(rows.length).toBe(5);
+  expect(rows[0]!.id).toBe("p-0"); // g: stripped
+  expect(rows[0]!.shipping).toEqual({ country: expect.stringMatching(/^[A-Z]{2}$/) });
+  const img = rows[0]!.img as string[];
+  expect(img).toBeArrayOfSize(2);
+  expect(img[0]).not.toBe(img[1]);
 });
 
 test("attributes are @name and mixed content keeps #text", async () => {
@@ -104,6 +98,23 @@ test("namespace prefixes are dropped unless asked for", async () => {
   ]);
 });
 
+test("an element named __proto__ is a field, not the prototype", async () => {
+  // Legal XML, and on a normal object the assignment reaches the inherited
+  // setter: the field vanished from the row and the row's prototype became
+  // [Object.prototype, {polluted}] — so it answered to `instanceof Array` and
+  // had a `length` of 2.
+  const rows = await parse(
+    `<feed><item><id>1</id><__proto__><polluted>yes</polluted></__proto__></item></feed>`,
+  );
+  const row = rows[0]!;
+  expect(Object.keys(row)).toEqual(["id", "__proto__"]);
+  expect(row["__proto__"]).toEqual({ polluted: "yes" });
+  expect(Object.getPrototypeOf(row)).toBeNull();
+  expect(row).not.toBeInstanceOf(Array);
+  // Nothing global was touched either, before or after the fix.
+  expect("polluted" in {}).toBe(false);
+});
+
 test("CDATA and escaped entities come back as text", async () => {
   const rows = await parse(
     `<feed><item><a><![CDATA[Steel & Oak]]></a><b>Steel &amp; Oak</b></item></feed>`,
@@ -115,7 +126,7 @@ test("CDATA and escaped entities come back as text", async () => {
 test("malformed XML fails the run rather than truncating it", async () => {
   // An unclosed <item> swallows every element after it, so there is no honest
   // row count to return — unlike CSV, where the next line stands on its own.
-  expect(collect(xmlRows(feed({ rows: 200, format: "xml", broken: 0.02 })))).rejects.toThrow();
+  await expect(collect(xmlRows(feed({ rows: 200, format: "xml", broken: 0.02 })))).rejects.toThrow();
 });
 
 test("the result is identical whatever the chunk boundaries are", async () => {

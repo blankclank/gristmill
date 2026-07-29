@@ -1,28 +1,7 @@
 import { expect, test } from "bun:test";
 import { feed } from "@gristmill/fixtures";
 import { csvRows } from "./csv.ts";
-
-const collect = async (s: ReadableStream<Record<string, string>>) => {
-  const out: Record<string, string>[] = [];
-  const r = s.getReader();
-  for (;;) {
-    const { done, value } = await r.read();
-    if (done) return out;
-    out.push(value);
-  }
-};
-
-/** Bytes in `size`-byte chunks, so field and row boundaries land mid-chunk. */
-const chunked = (text: string, size: number): ReadableStream<Uint8Array> => {
-  const bytes = new TextEncoder().encode(text);
-  let at = 0;
-  return new ReadableStream({
-    pull(c) {
-      if (at >= bytes.byteLength) return c.close();
-      c.enqueue(bytes.subarray(at, (at += size)));
-    },
-  });
-};
+import { chunked, collect } from "./testing.ts";
 
 const parse = (text: string, size = 4096, opts?: Parameters<typeof csvRows>[1]) =>
   collect(csvRows(chunked(text, size), opts));
@@ -141,8 +120,6 @@ test("a stray quote cannot buffer the rest of the file", async () => {
 });
 
 test("the result is identical whatever the chunk boundaries are", async () => {
-  // The parser holds a partial field across chunks; one-byte chunks split every
-  // quote, every CRLF and every multi-byte character.
   const text = await new Response(feed({ rows: 40 })).text();
   const whole = await parse(text, 1 << 20);
   expect(whole.length).toBe(40);

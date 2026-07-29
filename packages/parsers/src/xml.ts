@@ -12,6 +12,17 @@ import { SaxesParser } from "saxes";
  */
 export type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
 
+/**
+ * Every node starts here. The null prototype is not defensive tidiness: an
+ * element named `__proto__` is legal XML, and on a normal object
+ * `node["__proto__"] = value` reaches the inherited setter instead of making a
+ * key. The field then vanishes from the row — in a parser whose whole promise
+ * is losing nothing — and the row's prototype becomes whatever the feed sent,
+ * so it can come back `instanceof Array` with a `length`. With no prototype
+ * there is no setter to reach and the name is just a name.
+ */
+const node = (): XmlNode => ({ __proto__: null }) as unknown as XmlNode;
+
 export type XmlOptions = {
   /**
    * Element that delimits one row — `item`, `product`, `entry`.
@@ -32,7 +43,12 @@ export type XmlOptions = {
   stripPrefix?: boolean;
 };
 
-type Frame = { name: string; node: XmlNode; text: string };
+/**
+ * `node` stays null until the element turns out to have an attribute or a
+ * child, so a leaf — which is most of a product feed — never allocates one.
+ * Frames themselves are pooled: see `frames`.
+ */
+type Frame = { name: string; node: XmlNode | null; text: string };
 
 /**
  * Web stream of bytes -> rows, in memory bounded by one row rather than one
@@ -53,12 +69,35 @@ export function xmlRows(
   opts: XmlOptions = {},
 ): ReadableStream<XmlNode> {
   const strip = opts.stripPrefix ?? true;
-  const key = (n: string) => (strip ? n.slice(n.indexOf(":") + 1) : n);
+  // Memoised: a feed has a handful of distinct tag names and repeats them once
+  // per row, so this is a few entries against one slice per element parsed.
+  const keys = new Map<string, string>();
+  const key = (n: string): string => {
+    let k = keys.get(n);
+    if (k === undefined) {
+      k = strip ? n.slice(n.indexOf(":") + 1) : n;
+      keys.set(n, k);
+    }
+    return k;
+  };
 
   let item = opts.item;
   let depth = 0;
-  /** Empty until a row starts. Its height is the nesting inside that row. */
-  const stack: Frame[] = [];
+  /**
+   * Frame pool. Depth inside a row is small and repeats for every row, so the
+   * frames are reused rather than reallocated — only the nodes that escape to
+   * the caller are freshly built.
+   */
+  const frames: Frame[] = [];
+  /** Height of the live stack. Zero until a row starts. */
+  let sp = 0;
+
+  /** A row element that turned out to be a leaf still leaves as a node. */
+  const row = (text: string): XmlNode => {
+    const out = node();
+    if (text) out["#text"] = text;
+    return out;
+  };
 
   const decoder = new TextDecoder();
   const parser = new SaxesParser({ fragment: false });
@@ -75,48 +114,60 @@ export function xmlRows(
     if (depth === 1 && name === "rss" && item === undefined) item = "item";
     // Outside a row: start one at the named element, or, with no name, at the
     // first child of the root.
-    if (stack.length === 0 && !(item === undefined ? depth === 2 : name === item)) return;
+    if (sp === 0 && !(item === undefined ? depth === 2 : name === item)) return;
     item ??= name;
 
-    const node: XmlNode = {};
-    for (const [k, v] of Object.entries(tag.attributes)) node[`@${key(k)}`] = v;
-    stack.push({ name, node, text: "" });
+    let attrs: XmlNode | null = null;
+    // `for...in` rather than Object.entries: entries builds an array of pairs
+    // for every element parsed, including the overwhelming majority that carry
+    // no attributes at all.
+    for (const k in tag.attributes) {
+      attrs ??= node();
+      // Plain strings: this parser runs with namespace resolution off, which is
+      // the only mode where saxes would hand back the richer attribute object.
+      attrs[`@${key(k)}`] = tag.attributes[k] as string;
+    }
+
+    const frame = (frames[sp] ??= { name: "", node: null, text: "" });
+    frame.name = name;
+    frame.node = attrs;
+    frame.text = "";
+    sp++;
   });
 
   const onText = (t: string) => {
-    const top = stack[stack.length - 1];
-    if (top) top.text += t;
+    if (sp > 0) frames[sp - 1]!.text += t;
   };
   parser.on("text", onText);
   parser.on("cdata", onText);
 
   parser.on("closetag", () => {
     depth--;
-    const frame = stack.pop();
-    if (!frame) return;
+    if (sp === 0) return;
+    const frame = frames[--sp]!;
 
     const text = frame.text.trim();
-    let value: string | XmlNode;
-    if (Object.keys(frame.node).length === 0) {
-      value = text; // a leaf: no attributes, no children
-    } else {
-      if (text) frame.node["#text"] = text;
-      value = frame.node;
-    }
+    // `node === null` *is* the emptiness test. Object.keys(...).length === 0
+    // allocated a key array per element only to compare it against zero.
+    const value: string | XmlNode = frame.node === null ? text : frame.node;
+    if (frame.node !== null && text) frame.node["#text"] = text;
 
-    const parent = stack[stack.length - 1];
+    const parent = sp === 0 ? undefined : frames[sp - 1]!;
     if (!parent) {
       // The row element closed. `<item/>` is emitted as an empty row rather
       // than dropped: it was read, the schema is what decides a row is
       // unusable, and a row that never reaches the schema is missing from the
       // report as well as from the store. Same reason CSV emits ragged rows.
-      controller.enqueue(typeof value === "string" ? (value ? { "#text": value } : {}) : value);
+      controller.enqueue(typeof value === "string" ? row(value) : value);
       return;
     }
-    const existing = parent.node[frame.name];
-    if (existing === undefined) parent.node[frame.name] = value;
+    // The parent has a child, so it is not a leaf after all — this is where its
+    // node gets built, and never before.
+    const into = (parent.node ??= node());
+    const existing = into[frame.name];
+    if (existing === undefined) into[frame.name] = value;
     else if (Array.isArray(existing)) existing.push(value);
-    else parent.node[frame.name] = [existing, value];
+    else into[frame.name] = [existing, value];
   });
 
   // Malformed XML is fatal, unlike a malformed CSV row: an unclosed tag
