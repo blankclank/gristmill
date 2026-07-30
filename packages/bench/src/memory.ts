@@ -44,6 +44,9 @@ const CHUNK = 64 * 1024; // what an HTTP body actually hands over
 /** Roughly a fast WAN feed, and slow enough for the page scavenger to keep up. */
 const THROTTLE = 40_000_000;
 
+/** Read-ahead sizes, in bytes: that table measures the transport, not the rows. */
+const BYTE_SIZES = [50_000_000, 100_000_000, 200_000_000];
+
 type Format = "csv" | "xml";
 const mb = (n: number) => +(n / 1e6).toFixed(1);
 
@@ -151,5 +154,47 @@ if (childFormat) {
       );
     }
   }
+
+  // The tables above drain as fast as the parser goes, so their read-ahead queue
+  // is always empty and every column reads clean — the fault below went unseen
+  // for four phases because of it. This is one `SourceReader` against a consumer
+  // held under wire speed: no parser, no sink. Runtime and adapter are separate
+  // arguments so the disagreeing cell exists. Needs `node` >= 22.6 on PATH.
+  const readAhead = async (bytes: number, runtime: "bun" | "node", adapter: "bun" | "node") => {
+    const script = `${import.meta.dir}/readahead.ts`;
+    const url = `${origin}/feed?bytes=${bytes}`;
+    const out = await new Response(
+      Bun.spawn([runtime, script, url, adapter], { stdout: "pipe" }).stdout,
+    ).text();
+    if (out.trim() === "") {
+      throw new Error(
+        `\`${runtime} ${script}\` produced no output. Is ${runtime} on PATH, and (for node) 22.6 or newer?`,
+      );
+    }
+    return JSON.parse(out) as { readMb: number; peakRssMb: number };
+  };
+
+  console.log("\nREAD-AHEAD — consumer held to 20 MB/s, source unthrottled\n");
+  console.log("      feed   adapter-bun on Bun   adapter-node on Bun   adapter-node on Node");
+  for (const bytes of BYTE_SIZES) {
+    const bunAdapter = await readAhead(bytes, "bun", "bun");
+    // The claim, run rather than asserted: the runtime bounds memory, not the
+    // adapter. Worse than the cell on its left — Bun's compat buffers harder.
+    const nodeAdapterOnBun = await readAhead(bytes, "bun", "node");
+    const nodeAdapter = await readAhead(bytes, "node", "node");
+    console.log(
+      `${`${mb(bytes)} MB`.padStart(10)}   ${`${bunAdapter.peakRssMb} MB`.padStart(18)}` +
+        `   ${`${nodeAdapterOnBun.peakRssMb} MB`.padStart(18)}` +
+        `   ${`${nodeAdapter.peakRssMb} MB`.padStart(20)}`,
+    );
+  }
+  console.log(
+    "\nOnly the last column stays flat. The first two climb with feed size because\n" +
+      "Bun fills a response body whether or not anyone is reading it — which is a\n" +
+      "property of the runtime, so porting the reader to `node:http` does not escape\n" +
+      "it. If the last column starts climbing, its socket pause stopped reaching the\n" +
+      "consumer's demand, and that is the one thing the adapter is for. See DESIGN.md.",
+  );
+
   proc.kill();
 }

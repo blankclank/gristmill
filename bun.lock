@@ -32,10 +32,22 @@
         "@gristmill/fixtures": "workspace:*",
       },
     },
+    "packages/adapter-node": {
+      "name": "@gristmill/adapter-node",
+      "version": "0.0.0",
+      "dependencies": {
+        "@gristmill/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@gristmill/fixtures": "workspace:*",
+      },
+    },
     "packages/bench": {
       "name": "@gristmill/bench",
       "version": "0.0.0",
       "dependencies": {
+        "@gristmill/adapter-bun": "workspace:*",
+        "@gristmill/adapter-node": "workspace:*",
         "@gristmill/coerce": "workspace:*",
         "@gristmill/fixtures": "workspace:*",
         "@gristmill/parsers": "workspace:*",
@@ -89,6 +101,8 @@
     "@ark/util": ["@ark/util@0.56.2", "", {}, "sha512-9kU2sUE38FZEGG7l3hamYMBieLYEJh2L1mrYD2eXpT+78EnQSV1bhjxJhnxGBMSTbtwpBSDNSK+K60WvaI/DTQ=="],
 
     "@gristmill/adapter-bun": ["@gristmill/adapter-bun@workspace:packages/adapter-bun"],
+
+    "@gristmill/adapter-node": ["@gristmill/adapter-node@workspace:packages/adapter-node"],
 
     "@gristmill/bench": ["@gristmill/bench@workspace:packages/bench"],
 
