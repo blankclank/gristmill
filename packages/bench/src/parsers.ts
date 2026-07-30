@@ -5,9 +5,8 @@
 // never has — it has 64 KB chunks and a promise that memory stays flat on a
 // 40 GB file. That is what this measures instead.
 //
-// The rankings here were originally taken on JavaScriptCore, under Bun. They
-// have not been re-taken since the move to Node, and V8 is where the published
-// numbers come from, so the imported ones may well invert. See PLAN.md item 12.
+// The rankings held when re-run on V8 after the move off Bun, but as single
+// runs rather than a careful re-benchmark. DESIGN.md has the numbers.
 //
 // Only streaming parsers are here. PapaParse and csv-simple-parser are the fast
 // ones people reach for and both need the whole document in memory, which fails
