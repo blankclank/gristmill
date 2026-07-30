@@ -18,13 +18,15 @@ packages/
   parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   adapter-bun/   @gristmill/adapter-bun   Bun-backed ports. HTTP SourceReader today
+  adapter-node/  @gristmill/adapter-node  the same over node:http, and the one that bounds
+                                          memory when the sink is slow. See DESIGN.md
   fixtures/      @gristmill/fixtures      feed generator + throttling HTTP server
   bench/         @gristmill/bench         measurements that settle a design question
 examples/
   basic/         end-to-end run against the fixture server
 ```
 
-Later: `adapter-node/` (the benchmark target), `examples/s3-kafka`.
+Later: `examples/s3-kafka`.
 
 ## Use
 
@@ -34,9 +36,11 @@ bun test
 bun run typecheck
 bun run example:csv      # fetch a generated feed, parse it, print counts
 bun run example:xml      # the same schema and sink, fed by nested XML
+bun run example:sqlite   # the same feed into SQLite, imported twice — the second writes nothing
 bun run bench:validators # Standard Schema implementations on JavaScriptCore
 bun run bench:parsers    # CSV and XML parsers, in 64 KB chunks
-bun run bench:memory     # peak RSS against feed length — the bounded-memory claim
+bun run bench:memory     # peak RSS against feed length, for the parsers and the HTTP
+                         # read-ahead behind them. Needs `node` >= 22.6 on PATH
 ```
 
 ## Fixture server

@@ -356,6 +356,70 @@ Effect on the example, 1M rows at full speed: 9.59s → 5.71s wall, peak RSS 101
 The 40 MB/s cap it used to run under is no longer worth paying for: throttled is 172 MB and
 12.59s, so the cap now buys 33 MB for 2.2x the wall clock, and the example ships uncapped.
 
+### Bounded memory needs a runtime that can be slowed down
+
+Everything above holds while the sink is fast. Put a real writer behind it — SQLite, one
+transaction per batch, `examples/basic/src/sqlite.ts` — and peak RSS scales with feed length
+again: 288 / 412 / 1058 MB across 250k / 750k / 1.5M rows, against 182 / 205 / 187 MB into a
+counting sink.
+
+Neither the store nor the collector: 1.5M rows straight into the same SQLite holds ~110 MB with a
+3 MB WAL, and the whole pipeline from a local file is flat at 226 MB with the identical sink.
+Only HTTP plus a slow sink grows, because nothing in Bun 1.3.14 lets a consumer slow a response
+down. Hold a body without reading it:
+
+```
+                             3s idle          |                            3s idle
+  Bun 1.3.14 fetch h1.1      517 MB           |  Node 24 node:http          65 MB
+  Bun 1.3.14 fetch h2        417 MB           |  Node 24 h2 client          80 MB
+  Bun 1.3.14 fetch h3        415 MB           |  Node 24 undici             72 MB
+  Bun 1.3.14 node:http       602 MB *         |  Bun node:net + pause       37 MB *
+  Bun 1.3.14 undici          694 MB *         |  Bun.connect + pause        31 MB *
+  Bun 1.4.0-canary fetch      18 MB           |     200 MB body; * = 307 MB body
+```
+
+Read it as three facts. The rate is the only variable — `for await`, `getReader()` and `pipeTo`
+measure 625 / 641 / 649 MB, and a consumer that keeps up is flat at ~85 MB in all three, because
+the queue grows exactly as fast as the consumer falls behind. It is not the protocol: h2 and h3
+have mandatory flow control, were written in 2026, and inherited the same behaviour. And it is
+not the client — `undici` is pure JS over `node:net`, holds flat on Node, and runs away on Bun
+unchanged, so every client above Bun's stream and `http` compat inherits the fault.
+
+The cause is that `Response.body` is a *default* stream, not a readable **byte** stream: a BYOB
+reader is the only shape where the consumer's demand reaches the producer, and asking for one
+throws `ReadableStreamBYOBReader needs a ReadableByteStreamController`
+([oven-sh/bun#6643](https://github.com/oven-sh/bun/issues/6643), open). There is nothing to patch
+either — the body is built below the JS boundary, with no high-water mark and no queuing strategy
+hook. `run` is not implicated: its counters are keyed by fixed names, `issues.sample` is capped,
+and the same code with a counting sink is flat at 214 MB.
+
+**Fixed in Bun 1.4.0-canary**, which is the last row above: 18 MB idle, and 1.5M rows into SQLite
+goes 1058 → 216 MB, flat and faster than Node. Unreleased at the time of writing, and canary has
+its own regressions — `Bun.serve` drops `content-length` on HEAD, which fails two `stat()` tests.
+
+Two Bun-side workarounds were built, measured and removed. Ranged windows in `httpSource` got
+1148 → 307 MB but need a server that honours Range, which a feed generated per request does not.
+A hand-written HTTP/1.1 client over `Bun.connect` got 1058 → 246 MB flat, and gzip would have
+been fine — `DecompressionStream` is a `TransformStream`, so it carries demand through unchanged
+— but HTTP/2, proxy `CONNECT` and owning a protocol client are not worth one runtime's bug. So
+`adapter-bun/httpSource` is plain `fetch`, unbounded and honest about it, and
+`@gristmill/adapter-node` is where a slow sink is safe. `bench:memory` runs the combinations:
+
+```
+      feed   adapter-bun on Bun   adapter-node on Bun   adapter-node on Node
+     50 MB             144.2 MB             227.4 MB               119.2 MB
+    100 MB             204.2 MB             394.9 MB               136.5 MB
+    200 MB             304.9 MB             703.6 MB               115.3 MB
+```
+
+The middle column is the one worth having, because it is where the claim could have been wrong:
+the runtime bounds memory, not the reader. On Bun the Node reader is twice as bad as `fetch`,
+with nothing changed but the runtime. Node is chosen for the maturity of its HTTP stack, not
+because Bun cannot backpressure — and 1.4 may retire the distinction entirely.
+
+Still unmeasured above the transport: `bench:parsers` has only run on JavaScriptCore, and the CSV
+reader was hand-written on numbers that may not survive V8.
+
 ---
 
 ## Schema validation for typed chunks
