@@ -1,18 +1,23 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Which CSV and XML parser, and is writing our own worth it?
 //
-// The published numbers are all V8 and all measure "parse this string". Two
-// things make them the wrong answer here: Bun runs JavaScriptCore, and the
-// pipeline never has the whole string — it has 64 KB chunks and a promise that
-// memory stays flat on a 40 GB file.
+// The published numbers all measure "parse this string", which the pipeline
+// never has — it has 64 KB chunks and a promise that memory stays flat on a
+// 40 GB file. That is what this measures instead.
+//
+// The rankings here were originally taken on JavaScriptCore, under Bun. They
+// have not been re-taken since the move to Node, and V8 is where the published
+// numbers come from, so the imported ones may well invert. See PLAN.md item 12.
 //
 // Only streaming parsers are here. PapaParse and csv-simple-parser are the fast
 // ones people reach for and both need the whole document in memory, which fails
 // the hard constraint before throughput is worth measuring — a number for them
 // would only invite someone to trade the constraint away.
 //
-//   bun run packages/bench/src/parsers.ts
+//   pnpm bench:parsers
 
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { parse as csvParse } from "csv-parse/stream";
 import { inferSchema, initParser } from "udsv";
 import { SaxesParser } from "saxes";
@@ -113,9 +118,7 @@ const csvCandidates: Candidate[] = [
 
 // ---------------------------------------------------------------- XML
 
-const wasm = await Bun.file(
-  Bun.resolveSync("sax-wasm/lib/sax-wasm.wasm", import.meta.dir),
-).arrayBuffer();
+const wasm = await readFile(fileURLToPath(import.meta.resolve("sax-wasm/lib/sax-wasm.wasm")));
 
 const xmlCandidates: Candidate[] = [
   // Ours builds the rows as well. Every other entry here only counts tags and
@@ -212,9 +215,9 @@ const xmlCandidates: Candidate[] = [
 // ---------------------------------------------------------------- run
 
 async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
-  const t = Bun.nanoseconds();
+  const t = performance.now();
   const rows = await c.run();
-  return { ms: (Bun.nanoseconds() - t) / 1e6, rows };
+  return { ms: (performance.now() - t), rows };
 }
 
 async function table(title: string, mb: number, candidates: Candidate[]) {
@@ -252,6 +255,6 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   if (counts.size !== 1) console.log(`\nWARNING: parsers disagree on the row count: ${[...counts].join(", ")}`);
 }
 
-console.log(`Bun ${Bun.version} (JavaScriptCore), ${CHUNK / 1024} KB chunks`);
+console.log(`Node ${process.version} (V8), ${CHUNK / 1024} KB chunks`);
 await table("CSV", csvBytes.byteLength / 1e6, csvCandidates);
 await table("XML", xmlBytes.byteLength / 1e6, xmlCandidates);

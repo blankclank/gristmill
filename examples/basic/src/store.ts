@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import type { productSchema } from "./product.ts";
 
@@ -6,7 +6,7 @@ type Product = z.output<typeof productSchema>;
 
 /**
  * The SQLite sink. No port and no package: `sink(batch, ctx)` is already the
- * seam. `bun:sqlite` ships with the runtime, so there is nothing to abstract.
+ * seam. `node:sqlite` ships with the runtime, so there is nothing to abstract.
  */
 export type Store = {
   /** One transaction. Returns rows that were inserted or actually changed. */
@@ -15,15 +15,36 @@ export type Store = {
   close(): void;
 };
 
+/**
+ * Change detection, not integrity: a collision costs one missed update, not a
+ * corrupt row, and a digest per row of 40 GB costs more than this does. 53 bits
+ * of cyrb53.
+ *
+ * ponytail: if a missed update is ever unacceptable, this becomes
+ * `createHash("sha256")` and the import gets slower — the knob is right here.
+ */
+function rowHash(s: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return String(4294967296 * (2097151 & h2) + (h1 >>> 0));
+}
+
 export function openStore(path: string): Store {
-  const db = new Database(path, { create: true });
+  const db = new DatabaseSync(path);
 
   // The standard bulk-load pair. FULL buys durability against power loss, which
   // a re-runnable import does not need.
-  db.run("PRAGMA journal_mode = WAL");
-  db.run("PRAGMA synchronous = NORMAL");
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA synchronous = NORMAL");
 
-  db.run(`
+  db.exec(`
     CREATE TABLE IF NOT EXISTS products (
       id           TEXT PRIMARY KEY,
       title        TEXT    NOT NULL,
@@ -42,9 +63,9 @@ export function openStore(path: string): Store {
    * SQLite writes nothing and `changes` skips it. In application code this would
    * be a SELECT per row.
    */
-  const upsertOne = db.query(`
+  const upsertOne = db.prepare(`
     INSERT INTO products (id, title, price_minor, currency, stock, availability, updated_at, images, hash)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title, price_minor = excluded.price_minor, currency = excluded.currency,
       stock = excluded.stock, availability = excluded.availability, updated_at = excluded.updated_at,
@@ -52,33 +73,48 @@ export function openStore(path: string): Store {
     WHERE products.hash <> excluded.hash
   `);
 
-  const counter = db.query<{ n: number }, []>("SELECT count(*) AS n FROM products");
+  const counter = db.prepare("SELECT count(*) AS n FROM products");
 
-  // Bound once; a transaction per call recompiles BEGIN/COMMIT every batch.
-  const tx = db.transaction((batch: Product[]) => {
-    let changed = 0;
-    for (const p of batch) {
-      const images = JSON.stringify(p.images);
-      // Exactly the written columns, in write order, so "hash matches" and "row
-      // unchanged" cannot drift. NUL-separated: a space can appear inside a title
-      // and shift the field boundaries into a different row's hash. wyhash not SHA-256: a collision costs one missed
-      // update, not a corrupt row, and a digest per row of 40 GB costs more.
-      const hash = String(
-        Bun.hash(
+  // Prepared once. `node:sqlite` has no `transaction()` helper, and re-parsing
+  // BEGIN/COMMIT once per batch is the cost this avoids.
+  const begin = db.prepare("BEGIN");
+  const commit = db.prepare("COMMIT");
+  const rollback = db.prepare("ROLLBACK");
+
+  const upsert = (batch: Product[]): number => {
+    begin.run();
+    try {
+      let changed = 0;
+      for (const p of batch) {
+        const images = JSON.stringify(p.images);
+        // Exactly the written columns, in write order, so "hash matches" and "row
+        // unchanged" cannot drift. NUL-separated: a space can appear inside a title
+        // and shift the field boundaries into a different row's hash.
+        const hash = rowHash(
           `${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
             `${p.availability}\0${p.updatedAt}\0${images}`,
-        ),
-      );
-      changed += upsertOne.run(
-        p.id, p.title, p.priceMinor, p.currency, p.stock, p.availability, p.updatedAt, images, hash,
-      ).changes;
+        );
+        changed += Number(
+          upsertOne.run(
+            p.id, p.title, p.priceMinor, p.currency, p.stock, p.availability, p.updatedAt, images, hash,
+          ).changes,
+        );
+      }
+      commit.run();
+      return changed;
+    } catch (e) {
+      // SQLite rolls back on its own for some failures, and then ROLLBACK throws
+      // over the top of the real error.
+      try {
+        rollback.run();
+      } catch {}
+      throw e;
     }
-    return changed;
-  });
+  };
 
   return {
-    upsert: (batch) => tx(batch),
-    count: () => counter.get()!.n,
+    upsert,
+    count: () => Number((counter.get() as { n: number }).n),
     close: () => db.close(),
   };
 }

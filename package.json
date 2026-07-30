@@ -2,25 +2,25 @@
   "name": "gristmill",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*",
-    "examples/*"
-  ],
+  "packageManager": "pnpm@10.34.5",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "test": "bun test",
+    "test": "node --test",
     "typecheck": "tsc --build",
-    "fixtures": "bun run packages/fixtures/src/server.ts",
-    "kill": "bunx kill-port",
-    "example:csv": "bun run examples/basic/src/csv.ts",
-    "example:xml": "bun run examples/basic/src/xml.ts",
-    "example:sqlite": "bun run examples/basic/src/sqlite.ts",
-    "bench:validators": "bun run packages/bench/src/validators.ts",
-    "bench:coerce": "bun run packages/bench/src/coerce-placement.ts",
-    "bench:parsers": "bun run packages/bench/src/parsers.ts",
-    "bench:memory": "bun run packages/bench/src/memory.ts"
+    "fixtures": "node packages/fixtures/src/server.ts",
+    "kill": "pnpm dlx kill-port",
+    "example:csv": "node examples/basic/src/csv.ts",
+    "example:xml": "node examples/basic/src/xml.ts",
+    "example:sqlite": "node examples/basic/src/sqlite.ts",
+    "bench:validators": "node packages/bench/src/validators.ts",
+    "bench:coerce": "node packages/bench/src/coerce-placement.ts",
+    "bench:parsers": "node packages/bench/src/parsers.ts",
+    "bench:memory": "node --expose-gc packages/bench/src/memory.ts"
   },
   "devDependencies": {
-    "@types/bun": "latest",
+    "@types/node": "^24.10.0",
     "typescript": "^5.9.2"
   }
 }

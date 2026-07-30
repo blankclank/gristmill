@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import { createLogger, noopLogger, type Level } from "./logger.ts";
 
 const capture = (level: Level, pretty = false) => {
@@ -18,17 +19,17 @@ test("level filters below the threshold", () => {
   log.info("no");
   log.warn("yes");
   log.error("yes");
-  expect(lines.length).toBe(2);
-  expect(log.enabled("info")).toBe(false);
-  expect(log.enabled("error")).toBe(true);
+  assert.equal(lines.length, 2);
+  assert.equal(log.enabled("info"), false);
+  assert.equal(log.enabled("error"), true);
 });
 
 test("json output is one parseable line per call", () => {
   const { log, lines } = capture("info");
   log.info("hello", { rows: 5, nested: { a: 1 } });
   const rec = JSON.parse(lines[0]!);
-  expect(rec).toMatchObject({ level: "info", msg: "hello", rows: 5, nested: { a: 1 } });
-  expect(rec.time).toBe("2026-01-01T00:00:00.000Z");
+  assert.partialDeepStrictEqual(rec, { level: "info", msg: "hello", rows: 5, nested: { a: 1 } });
+  assert.equal(rec.time, "2026-01-01T00:00:00.000Z");
 });
 
 test("errors survive serialisation", () => {
@@ -36,8 +37,8 @@ test("errors survive serialisation", () => {
   log.error("boom", { err: new TypeError("bad row") });
   const { err } = JSON.parse(lines[0]!);
   // JSON.stringify(new Error) is "{}" without the flattening.
-  expect(err.name).toBe("TypeError");
-  expect(err.message).toBe("bad row");
+  assert.equal(err.name, "TypeError");
+  assert.equal(err.message, "bad row");
 });
 
 test("child bindings merge, call fields win", () => {
@@ -45,20 +46,20 @@ test("child bindings merge, call fields win", () => {
   const child = log.child({ jobId: "j1", tenant: "acme" });
   child.info("a");
   child.info("b", { tenant: "other" });
-  expect(JSON.parse(lines[0]!)).toMatchObject({ jobId: "j1", tenant: "acme" });
-  expect(JSON.parse(lines[1]!)).toMatchObject({ jobId: "j1", tenant: "other" });
+  assert.partialDeepStrictEqual(JSON.parse(lines[0]!), { jobId: "j1", tenant: "acme" });
+  assert.partialDeepStrictEqual(JSON.parse(lines[1]!), { jobId: "j1", tenant: "other" });
 });
 
 test("pretty output stays on one line and quotes spaced values", () => {
   const { log, lines } = capture("info", true);
   log.info("done", { uri: "http://x/y", note: "two words" });
-  expect(lines[0]).toContain("done");
-  expect(lines[0]).toContain('"two words"');
-  expect(lines[0]!.split("\n").length).toBe(1);
+  assert.ok(lines[0]!.includes("done"));
+  assert.ok(lines[0]!.includes('"two words"'));
+  assert.equal(lines[0]!.split("\n").length, 1);
 });
 
 test("noopLogger discards", () => {
   noopLogger.error("nothing happens");
-  expect(noopLogger.enabled("error")).toBe(false);
-  expect(noopLogger.child({ a: 1 })).toBe(noopLogger);
+  assert.equal(noopLogger.enabled("error"), false);
+  assert.equal(noopLogger.child({ a: 1 }), noopLogger);
 });

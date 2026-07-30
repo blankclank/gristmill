@@ -174,7 +174,7 @@ so a transforming schema is free to eat the parser's row directly. The reason no
 two describe different things: one `Product` schema for the sink, one `normalize` per feed that
 maps onto it. A transform that coerces ends up re-stating the domain's rules per feed, and if it
 avoids that with `.pipe` into the shared schema it parses the object twice — 1.12x slower for the
-same rules (`bun run bench:coerce`, DESIGN.md has the 2x2).
+same rules (`pnpm bench:coerce`, DESIGN.md has the 2x2).
 
 Placement note: `coerce.ts` and `currency.ts` are their own package, not a `schema/` folder
 inside core. That folder was for a canonical `product.ts` core would own, and this document
@@ -255,14 +255,15 @@ tenant, which makes the sink's element type a property of whoever sent the feed.
 The longer arc, in rough dependency order. Each is a phase, not a sprint.
 
 5. ~~SQLite sink + row-hash idempotency.~~ Done. `examples/basic/src/store.ts` —
-   `bun:sqlite`, one transaction per batch, upsert guarded by
+   `node:sqlite`, one transaction per batch, upsert guarded by
    `WHERE products.hash <> excluded.hash`, so re-importing an unchanged feed writes nothing and
    reports zero. No sink port and no package: `sink(batch, ctx)` was already the seam.
 
    The measurement it was meant to produce failed, which was the useful half: 288 / 412 / 1058 MB
-   across a 6x feed against 182 / 205 / 187 MB with a counting sink. Bun buffers an HTTP response
-   regardless of demand, so any sink slower than the wire grows the process. Fixed in Bun 1.4
-   canary and by running on Node; two Bun-side workarounds were built and removed. DESIGN.md.
+   across a 6x feed against 182 / 205 / 187 MB with a counting sink. Bun buffered an HTTP response
+   regardless of demand, so any sink slower than the wire grew the process. That is what moved the
+   repo to Node, where the same example measures 275 / 272 / 262 MB — flat. Two Bun-side
+   workarounds were built and removed; Bun 1.4 canary fixes it too. DESIGN.md.
 
 6. ~~`bench:memory` needs a blocking-sink column.~~ Done, and narrower: the sink was never what
    grew, so the table measures one `SourceReader` against a consumer held below wire speed.
@@ -270,33 +271,58 @@ The longer arc, in rough dependency order. Each is a phase, not a sprint.
    ```
    READ-AHEAD — consumer held to 20 MB/s, source unthrottled
 
-         feed   adapter-bun on Bun   adapter-node on Bun   adapter-node on Node
-        50 MB             144.2 MB             227.4 MB               119.2 MB
-       100 MB             204.2 MB             394.9 MB               136.5 MB
-       200 MB             304.9 MB             703.6 MB               115.3 MB
+         feed   fetch on Bun   node:http on Bun   node:http on Node
+        50 MB       144.2 MB           227.4 MB            119.2 MB
+       100 MB       204.2 MB           394.9 MB            136.5 MB
+       200 MB       304.9 MB           703.6 MB            115.3 MB
    ```
 
    The middle cell is where the premise could have been wrong: the bound comes from the runtime,
-   not the reader. Only the last column may stay flat. `bun test` catches none of this — the
-   suite passed throughout, which is how the fault survived four phases. Needs `node` >= 22.6.
+   not the reader. Only the last column stayed flat, and that is what decided the migration.
+
+   On Node the table is one column, because `fetch` alone stays flat — 144 / 157 / 146 MB across
+   200 / 400 / 800 MB of feed. That is what retired `adapter-node`; see item 12. No test catches
+   any of this; the suite passed throughout, which is how the fault survived four phases.
 
 7. `SourceReader` S3 adapter. Ranged reads + checkpoint/resume. The port already takes a range;
    nothing persists a cursor yet.
 8. `JobIngress` port + one queue adapter. Heartbeat, retry, DLQ.
 9. JSONL parser, behind the same interface as CSV and XML.
 10. Kafka adapter. Pause/resume, offset commit on completion.
-11. `Bun.serve` + SSE + minimal frontend, as an `EventPublisher` subscriber — not wired into
-    the pipeline, just another subscriber.
-12. ~~Node adapter set.~~ Started. `@gristmill/adapter-node` is `nodeHttpSource` over
-    `node:http`: `desiredSize <= 0` pauses the `Readable`, `pull` resumes it. Ranges, if-match,
-    redirects and 405/416 match the Bun adapter; gzip inflates inside the adapter, on the far
-    side of the pause, so a compressed feed is bounded like a plain one.
+11. `node:http` + SSE + minimal frontend, as an `EventPublisher` subscriber — not wired into
+    the pipeline, just another subscriber. `packages/fixtures/src/serve.ts` is the bridge to
+    reuse.
+12. ~~Node adapter set.~~ Done — the whole repo runs on Node 24 and pnpm, and there is no Bun
+    left in it. The sink is `node:sqlite`, the fixture server is `node:http` behind
+    `packages/fixtures/src/serve.ts`, and the tests are `node:test` with no test framework.
+    `adapter-bun` became `@gristmill/adapter-fetch` — it never contained a Bun API, only the
+    name was wrong.
 
-    V8 correctness holds end to end — 200k rows of gzipped CSV and XML give identical counts to
-    Bun at 120k/s and 64k/s against 122k/s and 71k/s. That is I/O-bound, not a parser benchmark.
-    `bench:parsers` and `bench:validators` have still only run on JavaScriptCore, and the CSV
-    parser was hand-written because `csv-parse` measured 7.9x slower there against published V8
-    numbers that disagree — the decision most likely to invert. Run both under Node first.
-    Nothing else has a Node counterpart: the sink is `bun:sqlite`, the fixture is `Bun.serve`.
+    `@gristmill/adapter-node` was **deleted**, which was the surprise. It existed to pause a
+    `node:http` socket on `desiredSize <= 0`, and that mechanism only ever mattered because Bun
+    would not slow down. Measured on Node, plain `fetch` is flat to 800 MB (144 / 157 / 146 MB)
+    and 128.9 MB on a 542 MB gzipped feed; the paused socket was 25 MB tighter plain, 40 MB
+    gzipped. A constant offset is not the guarantee this project makes, and 185 lines of
+    hand-rolled redirects, timeouts and zlib is a lot to carry for it. One `SourceReader` now.
+
+    Lost with it: reading undecoded bytes, which `fetch` cannot do. Bring it back from `git log`
+    if a stored-gzip passthrough or a checksum over the encoded form ever needs it.
+
+    The benches were run once on V8 to confirm they still work, and the JSC-era decisions held
+    rather than inverted — which was the open risk:
+
+    ```
+    CSV   ours 672k rows/s   csv-parse 9.55x slower   (was 7.9x on JSC)
+    XML   ours 227k rows/s   sax-wasm 2.46x slower than saxes, which ours is within 1.18x of
+    ```
+
+    So the hand-written CSV reader survives its V8 re-test, and `sax-wasm` still loses against
+    a published 1.6x win. Validators on V8: hand-written, then ArkType 5.6x, TypeBox+Ajv 9.9x,
+    Zod v4 21.6x from fastest — ArkType still ahead of TypeBox+Ajv, and Zod still ~2.2x behind
+    it rather than the ~20x the published V8 numbers claim.
+
+    **Still owed:** these are single runs taken to verify the port, not a careful re-benchmark
+    with repeats, and DESIGN.md's prose still reads as though every number came from JSC. Redo
+    them properly and rewrite those sections.
 
 13. Workers, if and only if profiling says the main thread is saturated.

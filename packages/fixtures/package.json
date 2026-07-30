@@ -5,12 +5,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./server": "./src/server.ts"
+    "./server": "./src/server.ts",
+    "./serve": "./src/serve.ts"
   },
   "bin": { "gristmill-fixtures": "./src/server.ts" },
   "dependencies": { "@gristmill/coerce": "workspace:*" },
   "scripts": {
-    "serve": "bun run src/server.ts",
-    "test": "bun test"
+    "serve": "node src/server.ts",
+    "test": "node --test"
   }
 }

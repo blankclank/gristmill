@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import { feed } from "@gristmill/fixtures";
 import { csvRows } from "./csv.ts";
 import { chunked, collect } from "./testing.ts";
@@ -8,64 +9,64 @@ const parse = (text: string, size = 4096, opts?: Parameters<typeof csvRows>[1]) 
 
 test("parses quoted delimiters and doubled quotes", async () => {
   const rows = await collect(csvRows(feed({ rows: 200 })));
-  expect(rows.length).toBe(200);
-  expect(rows[0]!.id).toBe("p-0");
+  assert.equal(rows.length, 200);
+  assert.equal(rows[0]!.id, "p-0");
   // Titles carry commas and quotes — a naive split loses fields here.
   const tricky = rows.find((r) => r.title!.includes(","))!;
-  expect(tricky.title).toContain(",");
-  expect(tricky.url).toStartWith("https://");
+  assert.ok(tricky.title!.includes(","));
+  assert.ok(tricky.url!.startsWith("https://"), tricky.url);
 });
 
 test("invalid rows arrive intact for validation to reject", async () => {
   let skipped = 0;
   const rows = await collect(csvRows(feed({ rows: 500, bad: 0.2 }), { onSkip: () => skipped++ }));
   // Right shape, wrong values: the parser has no business dropping these.
-  expect(skipped).toBe(0);
-  expect(rows.length).toBe(500);
-  expect(rows.filter((r) => r.price === "n/a").length).toBeGreaterThan(50);
+  assert.equal(skipped, 0);
+  assert.equal(rows.length, 500);
+  assert.ok(rows.filter((r) => r.price === "n/a").length > 50);
 });
 
 test("structurally broken input does not silently truncate", async () => {
   // An unterminated quote swallows the rest of the file — the row count must
   // not quietly come back as "everything fine".
   const rows = await collect(csvRows(feed({ rows: 500, broken: 0.02 })));
-  expect(rows.length).toBeLessThan(500);
+  assert.ok(rows.length < 500, `${rows.length} rows from a broken feed`);
 });
 
 test("delimiter is configurable", async () => {
   const rows = await collect(csvRows(feed({ rows: 10, format: "tsv" }), { delimiter: "\t" }));
-  expect(rows.length).toBe(10);
-  expect(rows[9]!.id).toBe("p-9");
+  assert.equal(rows.length, 10);
+  assert.equal(rows[9]!.id, "p-9");
 });
 
 test("a ragged row pads or truncates — it never borrows the next line", async () => {
   // uDSV, the fastest parser measured, returns {id:"1",title:"ok\n2",price:"ok,9.99"}
   // here: two products fused into one. That is why this parser exists.
   const rows = await parse("id,title,price\n1,ok\n2,ok,9.99\n");
-  expect(rows).toEqual([
+  assert.deepEqual(rows, [
     { id: "1", title: "ok", price: "" },
     { id: "2", title: "ok", price: "9.99" },
   ]);
 
   const long = await parse("id,title\n1,ok,extra\n2,ok\n");
-  expect(long).toEqual([
+  assert.deepEqual(long, [
     { id: "1", title: "ok" },
     { id: "2", title: "ok" },
   ]);
 });
 
 test("quotes, newlines, CRLF, BOM and a missing final newline", async () => {
-  expect(await parse('id,title\n1,"Compact, Foldable"\n')).toEqual([
+  assert.deepEqual(await parse('id,title\n1,"Compact, Foldable"\n'), [
     { id: "1", title: "Compact, Foldable" },
   ]);
-  expect(await parse('id,title\n1,"Pro ""Series"""\n')).toEqual([
+  assert.deepEqual(await parse('id,title\n1,"Pro ""Series"""\n'), [
     { id: "1", title: 'Pro "Series"' },
   ]);
-  expect(await parse('id,title\n1,"two\nlines"\n')).toEqual([{ id: "1", title: "two\nlines" }]);
-  expect(await parse("id,title\r\n1,ok\r\n")).toEqual([{ id: "1", title: "ok" }]);
-  expect(await parse("﻿id,title\n1,ok\n")).toEqual([{ id: "1", title: "ok" }]);
-  expect(await parse("id,title\n1,ok")).toEqual([{ id: "1", title: "ok" }]);
-  expect(await parse("id,title\n1,\n")).toEqual([{ id: "1", title: "" }]);
+  assert.deepEqual(await parse('id,title\n1,"two\nlines"\n'), [{ id: "1", title: "two\nlines" }]);
+  assert.deepEqual(await parse("id,title\r\n1,ok\r\n"), [{ id: "1", title: "ok" }]);
+  assert.deepEqual(await parse("﻿id,title\n1,ok\n"), [{ id: "1", title: "ok" }]);
+  assert.deepEqual(await parse("id,title\n1,ok"), [{ id: "1", title: "ok" }]);
+  assert.deepEqual(await parse("id,title\n1,\n"), [{ id: "1", title: "" }]);
 });
 
 test("input inside an unterminated quote is reported, not emitted as a row", async () => {
@@ -73,13 +74,13 @@ test("input inside an unterminated quote is reported, not emitted as a row", asy
   const rows = await parse('id,title\n1,ok\n2,"never closed\n3,ok\n', 4096, {
     onSkip: () => skipped++,
   });
-  expect(rows).toEqual([{ id: "1", title: "ok" }]);
-  expect(skipped).toBe(1);
+  assert.deepEqual(rows, [{ id: "1", title: "ok" }]);
+  assert.equal(skipped, 1);
 });
 
 test("a delimiter that is not one character is refused, not truncated", () => {
   // "||" silently became "|" before, which parses the whole file wrong.
-  expect(() => csvRows(chunked("a\n", 64), { delimiter: "||" })).toThrow("one character");
+  assert.throws(() => csvRows(chunked("a\n", 64), { delimiter: "||" }), /one character/);
 });
 
 test("a BOM is stripped even when the first chunk is empty", async () => {
@@ -95,7 +96,7 @@ test("a BOM is stripped even when the first chunk is empty", async () => {
       c.close();
     },
   });
-  expect(await collect(csvRows(stream))).toEqual([{ id: "1", title: "ok" }]);
+  assert.deepEqual(await collect(csvRows(stream)), [{ id: "1", title: "ok" }]);
 });
 
 test("a stray quote cannot buffer the rest of the file", async () => {
@@ -109,10 +110,10 @@ test("a stray quote cannot buffer the rest of the file", async () => {
     maxRowChars: 50_000,
   });
 
-  expect(skipped).toBe(1);
+  assert.equal(skipped, 1);
   // Row 2 is lost — it is unparseable — but the parser resynchronises at the
   // newline that ends it rather than swallowing rows 3 and 4 with it.
-  expect(rows).toEqual([
+  assert.deepEqual(rows, [
     { id: "1", title: "ok" },
     { id: "3", title: "ok" },
     { id: "4", title: "ok" },
@@ -122,8 +123,8 @@ test("a stray quote cannot buffer the rest of the file", async () => {
 test("the result is identical whatever the chunk boundaries are", async () => {
   const text = await new Response(feed({ rows: 40 })).text();
   const whole = await parse(text, 1 << 20);
-  expect(whole.length).toBe(40);
+  assert.equal(whole.length, 40);
   for (const size of [1, 2, 3, 7, 64, 997]) {
-    expect(await parse(text, size), `chunk size ${size}`).toEqual(whole);
+    assert.deepEqual(await parse(text, size), whole, `chunk size ${size}`);
   }
 });

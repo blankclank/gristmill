@@ -1,16 +1,22 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Which validator for the per-row loop?
 //
 // DESIGN.md picks Standard Schema as the port and leaves the implementation
 // open, because the published numbers (TypeBox+Ajv and ArkType ~20x over
-// interpreted Zod) come from V8, and these validators get their speed from
-// runtime codegen. Bun runs JavaScriptCore. This measures it there.
+// interpreted Zod) never reproduced here — these validators get their speed from
+// runtime codegen, and how much that buys depends on the engine running it.
 //
-//   bun run packages/bench/src/validators.ts
+// The figures in DESIGN.md were taken on JavaScriptCore, under Bun. On V8 the
+// gaps widen but the order does not change: Zod v4 stays ~2.2x behind
+// TypeBox+Ajv rather than the published ~20x, and ArkType stays ahead of both.
+//
+//   pnpm bench:validators
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { Type, type Static } from "@sinclair/typebox";
-import Ajv from "ajv";
+// Named, not default: ajv is CJS, and under nodenext its default import is the
+// module namespace rather than the constructor.
+import { Ajv } from "ajv";
 import { type } from "arktype";
 import * as z from "zod";
 import { coerceMoney } from "@gristmill/coerce";
@@ -129,15 +135,15 @@ function measure({ schema }: Candidate): { ms: number; ok: number } {
   const props = schema["~standard"];
   const validate = props.validate.bind(props);
   let ok = 0;
-  const t = Bun.nanoseconds();
+  const t = performance.now();
   for (let i = 0; i < inputs.length; i++) {
     const r = validate(inputs[i]) as StandardSchemaV1.Result<unknown>;
     if (!r.issues) ok++;
   }
-  return { ms: (Bun.nanoseconds() - t) / 1e6, ok };
+  return { ms: (performance.now() - t), ok };
 }
 
-console.log(`${ROWS.toLocaleString()} rows, ${REPEATS} runs, best of. Bun ${Bun.version} (JavaScriptCore)\n`);
+console.log(`${ROWS.toLocaleString()} rows, ${REPEATS} runs, best of. Node ${process.version} (V8)\n`);
 
 const results: { name: string; ms: number; opsPerSec: number; ok: number }[] = [];
 for (const c of candidates) {

@@ -1,15 +1,15 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // The same schema and the same sink as csv.ts, fed by XML instead.
 //
-//   bun example:xml
-//   LOG_LEVEL=debug bun example:xml
+//   pnpm example:xml
+//   LOG_LEVEL=debug pnpm example:xml
 //
 // The only difference is `normalize`. That is the whole claim: one Product
 // schema per store, one normalize per feed shape.
 
 import { run } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
-import { httpSource } from "@gristmill/adapter-bun";
+import { httpSource } from "@gristmill/adapter-fetch";
 import { xmlRows, type XmlNode } from "@gristmill/parsers";
 import { productSchema, summarize } from "./product.ts";
 import { startFixture } from "./fixture.ts";

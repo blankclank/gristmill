@@ -10,8 +10,12 @@ built next lives in [PLAN.md](PLAN.md).*
 **Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a worker
 that runs continuously, pulls feeds from object storage, and grinds them into a normalised store.
 
-**Written in Bun.** Every Bun-specific API sits behind a port, so the core runs on Node with a
-different adapter set. No `Bun.*` call appears outside `src/adapters/bun/`.
+**Runs on Node 24, from TypeScript source.** Node strips the types, so there is no build step.
+Every runtime-specific API sits behind a port: `@gristmill/core` has no `node:` import at all,
+and swapping the adapter set is what a different runtime would cost.
+
+It was written in Bun and moved. The reason is measured under "Bounded memory needs a runtime
+that can be slowed down" below, and it is the single most important section in this document.
 
 ---
 
@@ -23,7 +27,8 @@ different adapter set. No `Bun.*` call appears outside `src/adapters/bun/`.
    something buffers.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
-4. **Runtime-swappable.** Bun today, Node tomorrow, without touching pipeline logic.
+4. **Runtime-swappable.** Node today; another runtime should cost an adapter set, not a rewrite
+   of the pipeline. This constraint has been exercised once, for real — see the runtime section.
 5. **Upstream-agnostic.** A job may arrive from HTTP, a queue, a Kafka topic, an S3 event, or
    cron. The pipeline must not know or care which.
 
@@ -132,9 +137,9 @@ Persist `{ jobId, byteOffset, rowsDone }` every batch. On resume, reopen the sou
 byte range.
 
 This is only possible because `SourceReader.open()` takes a range — S3 supports it via HTTP
-Range requests, and Bun's `S3File` exposes it directly as `.slice(start, end)`. Local files get
-it via `Bun.file(p).slice()`. HTTP sources may not support Range; the adapter declares its
-capability and the pipeline degrades to restart-from-zero.
+Range requests, and a local file gets it from `createReadStream(p, { start, end })`. HTTP sources
+may not support Range; the adapter declares its capability and the pipeline degrades to
+restart-from-zero.
 
 Caveat: **gzipped sources are not range-resumable** without an index. Either store feeds
 uncompressed, or accept full restart for `.gz`. Worth deciding early — it affects the storage bill.
@@ -156,31 +161,30 @@ another subscriber rather than a special case wired into the pipeline.
 
 ## Ports and adapters
 
-| Port | Bun adapter | Node adapter |
+| Port | Node adapter | Built? |
 |---|---|---|
-| `SourceReader` (s3) | `Bun.s3` / `S3Client` — zero-dep, streams, multipart, `.slice()` | `@aws-sdk/client-s3` + `Range` header |
-| `SourceReader` (file) | `Bun.file(p).stream()` | `Readable.toWeb(createReadStream(p))` |
-| `JobIngress` (kafka) | `kafkajs` (pure JS, runs on both) | `kafkajs` or `confluent-kafka-javascript` |
-| `JobIngress` (queue) | `bun:redis` / BullMQ | `ioredis` / BullMQ |
-| `Store.upsertBatch` | `bun:sqlite` | `node:sqlite` / `better-sqlite3` |
-| `Server.serve` | `Bun.serve` | `node:http` (or Hono on both) |
-| `WorkerPool` | `Worker` (web) | `node:worker_threads` |
-| `Hasher` | `Bun.hash` | `crypto` / `xxhash-wasm` |
+| `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 57 lines | yes |
+| `SourceReader` (s3) | `@aws-sdk/client-s3` + `Range` header | no |
+| `SourceReader` (file) | `Readable.toWeb(createReadStream(p))` | no |
+| `JobIngress` (kafka) | `kafkajs` or `confluent-kafka-javascript` | no |
+| `JobIngress` (queue) | `ioredis` / BullMQ | no |
+| `Store.upsertBatch` | `node:sqlite` (the example's sink) or `better-sqlite3` | example only |
+| `Server.serve` | `node:http` — `packages/fixtures/src/serve.ts` bridges it to `Request`/`Response` | fixtures only |
+| `WorkerPool` | `node:worker_threads` | no |
+| `Hasher` | `node:crypto`, or a 53-bit non-crypto hash where a collision only costs a missed update | example only |
 
-Everything crossing a port boundary is a **Web Stream**. Both runtimes speak it natively, so
-the seam is free.
+Everything crossing a port boundary is a **Web Stream**. Node speaks it natively, and so does
+every other runtime worth porting to, so the seam is free.
 
 Two notes that actually bite:
 
-- **Bun's S3 client is the standout here.** `s3.file(key).stream()` gives a `ReadableStream`
-  with no dependency, automatic multipart, and works against R2, MinIO, and anything
-  S3-compatible. The `SourceReader` port maps onto it almost exactly. On Node this becomes an
-  AWS SDK adapter — noticeably more code for the same shape.
+- **The S3 adapter is the one with real work in it.** `@aws-sdk/client-s3` needs a `Range`
+  header per read and its own multipart handling, where a runtime with a built-in S3 client
+  maps onto `SourceReader` almost exactly. Budget more code than the port's shape suggests.
 - **Kafka client choice is a port-boundary decision, not a preference.** `kafkajs` is pure
-  JavaScript and runs on both runtimes. `confluent-kafka-javascript` wraps librdkafka via
-  native bindings — and native node-gyp addons remain the known soft spot in Bun's ~98% npm
-  compatibility. Default to `kafkajs`; if throughput demands librdkafka later, that adapter is
-  Node-only and the app config must reflect it.
+  JavaScript and runs anywhere. `confluent-kafka-javascript` wraps librdkafka via native
+  bindings, which is faster and pins the adapter to Node. Default to `kafkajs`; if throughput
+  demands librdkafka later, the app config must reflect that the adapter is no longer portable.
 
 ---
 
@@ -212,7 +216,7 @@ non-trivial — natural backpressure, readable stack traces.
 
 #### Measured on Bun — both parsers ended up hand-written
 
-`bun run bench:parsers` (`packages/bench`) runs the candidates over generated feeds in 64 KB
+`pnpm bench:parsers` (`packages/bench`) runs the candidates over generated feeds in 64 KB
 chunks, which is what an HTTP body actually delivers. Only streaming parsers are in it:
 PapaParse and csv-simple-parser are the fast ones people reach for, both need the whole
 document in memory, and that fails the hard constraint before throughput is worth measuring.
@@ -312,7 +316,7 @@ Treat the memory figures as directional. Peak RSS on this workload spans ±15% a
 runs — one arm measured five times ran 638 to 813 MB — so anything under about 20% needs
 repeats before it means anything. Two earlier rounds of this investigation reported differences
 well inside that band, and separately measured a harness that buffered the whole feed into a
-`Uint8Array` before parsing, which put the input array itself in every number. `bun run
+`Uint8Array` before parsing, which put the input array itself in every number. `pnpm
 bench:memory` exists so the claim is checkable: it streams, runs one process per measurement,
 and forces a collection at the end.
 
@@ -358,10 +362,22 @@ The 40 MB/s cap it used to run under is no longer worth paying for: throttled is
 
 ### Bounded memory needs a runtime that can be slowed down
 
+**This is the section that decided the runtime.** The project was written in Bun and now runs on
+Node 24, for the one reason below.
+
 Everything above holds while the sink is fast. Put a real writer behind it — SQLite, one
-transaction per batch, `examples/basic/src/sqlite.ts` — and peak RSS scales with feed length
-again: 288 / 412 / 1058 MB across 250k / 750k / 1.5M rows, against 182 / 205 / 187 MB into a
-counting sink.
+transaction per batch, `examples/basic/src/sqlite.ts` — and on Bun peak RSS scales with feed
+length again: 288 / 412 / 1058 MB across 250k / 750k / 1.5M rows, against 182 / 205 / 187 MB into
+a counting sink. The same example on Node 24, unchanged apart from the port:
+
+```
+   rows     Bun 1.3.14     Node 24
+   250k         288 MB      275 MB
+   750k         412 MB      272 MB
+   1.5M        1058 MB      262 MB
+```
+
+Flat, which is the guarantee the project exists to make. The rest of this section is why.
 
 Neither the store nor the collector: 1.5M rows straight into the same SQLite holds ~110 MB with a
 3 MB WAL, and the whole pipeline from a local file is flat at 226 MB with the identical sink.
@@ -393,32 +409,60 @@ either — the body is built below the JS boundary, with no high-water mark and 
 hook. `run` is not implicated: its counters are keyed by fixed names, `issues.sample` is capped,
 and the same code with a counting sink is flat at 214 MB.
 
-**Fixed in Bun 1.4.0-canary**, which is the last row above: 18 MB idle, and 1.5M rows into SQLite
-goes 1058 → 216 MB, flat and faster than Node. Unreleased at the time of writing, and canary has
-its own regressions — `Bun.serve` drops `content-length` on HEAD, which fails two `stat()` tests.
-
 Two Bun-side workarounds were built, measured and removed. Ranged windows in `httpSource` got
 1148 → 307 MB but need a server that honours Range, which a feed generated per request does not.
 A hand-written HTTP/1.1 client over `Bun.connect` got 1058 → 246 MB flat, and gzip would have
 been fine — `DecompressionStream` is a `TransformStream`, so it carries demand through unchanged
-— but HTTP/2, proxy `CONNECT` and owning a protocol client are not worth one runtime's bug. So
-`adapter-bun/httpSource` is plain `fetch`, unbounded and honest about it, and
-`@gristmill/adapter-node` is where a slow sink is safe. `bench:memory` runs the combinations:
+— but HTTP/2, proxy `CONNECT` and owning a protocol client are not worth one runtime's bug.
+
+The decisive measurement, taken while still on Bun, was that porting the *reader* does not escape
+it — only porting the *runtime* does:
 
 ```
-      feed   adapter-bun on Bun   adapter-node on Bun   adapter-node on Node
-     50 MB             144.2 MB             227.4 MB               119.2 MB
-    100 MB             204.2 MB             394.9 MB               136.5 MB
-    200 MB             304.9 MB             703.6 MB               115.3 MB
+      feed   fetch on Bun   node:http on Bun   node:http on Node
+     50 MB       144.2 MB           227.4 MB            119.2 MB
+    100 MB       204.2 MB           394.9 MB            136.5 MB
+    200 MB       304.9 MB           703.6 MB            115.3 MB
 ```
 
 The middle column is the one worth having, because it is where the claim could have been wrong:
-the runtime bounds memory, not the reader. On Bun the Node reader is twice as bad as `fetch`,
-with nothing changed but the runtime. Node is chosen for the maturity of its HTTP stack, not
-because Bun cannot backpressure — and 1.4 may retire the distinction entirely.
+on Bun a `node:http` reader that pauses its socket is *twice as bad* as `fetch`, because the
+compat layer beneath it discards the pause. A `SourceReader` cannot fix a runtime that will not be
+slowed down, so the runtime changed.
 
-Still unmeasured above the transport: `bench:parsers` has only run on JavaScriptCore, and the CSV
-reader was hand-written on numbers that may not survive V8.
+**And once it changed, the second adapter had no reason to exist.** There was a
+`@gristmill/adapter-node` — 185 lines over `node:http`, pausing the `Readable` when `desiredSize`
+went non-positive, with hand-rolled redirects, a headers-only timeout, and gzip inflated on the
+far side of the pause. It was deleted, because on Node plain `fetch` already holds the line:
+
+```
+      feed   peak RSS, consumer held to 20 MB/s
+    200 MB              144.4 MB
+    400 MB              157.4 MB
+    800 MB              146.3 MB     542 MB gzipped: 128.9 MB
+```
+
+Flat across a 4x feed. undici's receive queue is bounded, so `httpSource` inherits the guarantee
+without implementing it. The paused-socket adapter measured 25 MB tighter plain and 40 MB tighter
+gzipped — real, since undici inflates inside its own buffer — but a constant offset is not the
+property this project promises. Memory being a function of batch size rather than file size is,
+and `fetch` delivers it. 185 lines of hand-rolled HTTP to save 25 MB is the trade this document
+argues against everywhere else, so it went the same way as the Bun workarounds.
+
+What was genuinely lost with it: reading bytes still compressed, which Node's `fetch` cannot
+express at all. If a feed ever needs its wire bytes — a stored-gzip passthrough, a checksum over
+the encoded form — that adapter comes back, and `git log` has it.
+
+For the record, since it is the reason not to read this as an argument against Bun: **Bun
+1.4.0-canary fixes it** — 18 MB idle, and 1.5M rows into SQLite goes 1058 → 216 MB, flat and
+faster than Node. It was unreleased when this was decided, and canary had its own regression
+(`Bun.serve` dropped `content-length` on HEAD, failing two `stat()` tests). Node was chosen for a
+mature HTTP stack and a released fix, not because Bun is incapable.
+
+Above the transport, the numbers throughout this document were taken on JavaScriptCore. A single
+confirming run on V8 after the port kept every ranking that mattered — `csv-parse` 9.55x slower
+than the hand-written reader, `sax-wasm` 2.46x slower than `saxes` — but the prose below has not
+been rewritten around V8 figures. See PLAN.md item 12.
 
 ---
 
@@ -466,11 +510,11 @@ export type Row<S> = StandardSchemaV1.InferOutput<S>;   // types flow from the s
 ### Measured on Bun — the caveat was worth testing
 
 AJV, TypeBox and Zod v4 all get their speed from runtime codegen (`new Function` / `eval`), and
-every published number above is from Node/V8. Bun runs JavaScriptCore. `bun run bench:validators`
+every published number above is from Node/V8. Bun runs JavaScriptCore. `pnpm bench:validators`
 (`packages/bench`) runs all four against real generated feed rows, 1-in-1000 invalid:
 
 ```
-200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore)
+200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore) — not re-taken on V8
 
 validator        rows/sec    vs fastest
 hand-written     16-21M           1.00x
@@ -509,14 +553,14 @@ call and nothing else, which is the property the Standard Schema port exists to 
 
 The pipeline has both a `normalize` stage and a `schema`, and the schema could do both jobs:
 Standard Schema's input is `unknown`, so a transforming schema can eat the parser's row
-directly. `bun run bench:coerce`, same rows as above, all four ending at the same `Product`
+directly. `pnpm bench:coerce`, same rows as above, all four ending at the same `Product`
 and accepting the same 199,800.
 
 Two variables move here, not one, so it is a 2x2 — where coercion runs, and how strong a
 validator checks the result. Reading the ranking alone gets this backwards:
 
 ```
-200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore)
+200,000 rows, 5 runs, best of. Bun 1.3.14 (JavaScriptCore) — not re-taken on V8
 
 coerce in / rules by      rows/sec      ms   vs fastest
 D stage  + hand-written   1.87M         107      1.00x

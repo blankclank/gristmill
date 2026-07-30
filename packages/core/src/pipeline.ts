@@ -54,7 +54,7 @@ export type ValidatedOptions<Raw, Out> = Common<Raw> & {
    * the schema describes. See @gristmill/coerce.
    *
    * Not folded into the schema: one schema per domain, one normalize per feed.
-   * Also the faster placement — DESIGN.md, `bun run bench:coerce`.
+   * Also the faster placement — DESIGN.md, `pnpm bench:coerce`.
    */
   normalize?: (raw: Raw) => unknown;
   /**

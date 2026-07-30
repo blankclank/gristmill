@@ -1,5 +1,8 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import type { ReadableWritablePair } from "node:stream/web";
 import { feed, type FeedOptions } from "./stream.ts";
+import { serve } from "./serve.ts";
 import { serializer, FORMATS, type FormatName } from "./formats.ts";
 import { defaultSchema, isName, isPreset, parseFields, PRESETS } from "./schema.ts";
 import { KIND_NAMES } from "./fields.ts";
@@ -115,7 +118,8 @@ export function handle(req: Request): Response {
     "content-disposition": `inline; filename="feed.${s.ext}${q.get("gzip") ? ".gz" : ""}"`,
     "cache-control": "no-store",
     // Same params always produce the same bytes, so this validator is honest.
-    etag: `W/"${Bun.hash(url.search).toString(36)}"`,
+    // A digest per request costs nothing; the feed itself is the expensive part.
+    etag: `W/"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
   });
 
   // Resume pins the etag so it can't splice two different objects together.
@@ -171,10 +175,7 @@ function parseRange(
 }
 
 if (import.meta.main) {
-  const server = Bun.serve({
-    port: Number(process.env.PORT ?? 8787),
-    idleTimeout: 0, // slow feeds are the point
-    fetch: handle,
-  });
-  console.log(`fixtures on ${server.url}`);
+  // HOST=0.0.0.0 to reach it from another container; loopback otherwise.
+  const { origin } = await serve(handle, Number(process.env.PORT ?? 8787), process.env.HOST);
+  console.log(`fixtures on ${origin}`);
 }

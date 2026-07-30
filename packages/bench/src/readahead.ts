@@ -1,22 +1,19 @@
 // Does the source hold bytes when the consumer falls behind?
 //
-//   bun  packages/bench/src/readahead.ts <url> bun
-//   node packages/bench/src/readahead.ts <url> node
+//   node packages/bench/src/readahead.ts <url>
 //
-// Run by `bench:memory` as a child. Free of runtime-specific imports so Node's
-// type stripping can execute it too. The consumer is rate-limited, not merely
+// Run by `bench:memory` as a child. The consumer is rate-limited, not merely
 // bursty: one that keeps up never exposes this, which is why every parser
-// measurement in memory.ts reads clean.
+// measurement in memory.ts reads clean, and why no test in the suite covers it.
 
-import { httpSource } from "@gristmill/adapter-bun";
-import { nodeHttpSource } from "@gristmill/adapter-node";
+import { httpSource } from "@gristmill/adapter-fetch";
 
-const [, , url, adapter] = process.argv;
+const [, , url] = process.argv;
 /** Well under what the fixture delivers over loopback (~90 MB/s). */
 const CONSUMER_BYTES_PER_SEC = 20e6;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const source = adapter === "node" ? nodeHttpSource() : httpSource();
+const source = httpSource();
 
 const reader = (await source.open({ kind: "http", uri: url! })).getReader();
 let bytes = 0;

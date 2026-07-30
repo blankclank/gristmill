@@ -1,16 +1,16 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Ingest a CSV feed from the HTTP fixture: parse -> normalize -> validate -> sink.
 //
-//   bun example:csv                 # as configured below
-//   LOG_LEVEL=debug bun example:csv # per-batch trace
-//   LOG_FORMAT=json bun example:csv # ndjson for a log shipper
+//   pnpm example:csv                 # as configured below
+//   LOG_LEVEL=debug pnpm example:csv # per-batch trace
+//   LOG_FORMAT=json pnpm example:csv # ndjson for a log shipper
 //
 // Edit the constants. There is no CLI on purpose — this is a wiring sample.
 // See xml.ts for the same schema and sink fed by a different format.
 
 import { run } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
-import { httpSource } from "@gristmill/adapter-bun";
+import { httpSource } from "@gristmill/adapter-fetch";
 import { csvRows } from "@gristmill/parsers";
 import { productSchema, summarize } from "./product.ts";
 import { startFixture } from "./fixture.ts";

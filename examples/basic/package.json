@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start:csv": "bun run src/csv.ts",
-    "start:xml": "bun run src/xml.ts",
-    "start:sqlite": "bun run src/sqlite.ts"
+    "start:csv": "node src/csv.ts",
+    "start:xml": "node src/xml.ts",
+    "start:sqlite": "node src/sqlite.ts"
   },
   "dependencies": {
-    "@gristmill/adapter-bun": "workspace:*",
+    "@gristmill/adapter-fetch": "workspace:*",
     "@gristmill/coerce": "workspace:*",
     "@gristmill/core": "workspace:*",
     "@gristmill/fixtures": "workspace:*",

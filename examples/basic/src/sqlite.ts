@@ -1,23 +1,24 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // The same CSV ingest as csv.ts, landing in SQLite instead of a counter, run
 // twice over the identical feed.
 //
-//   bun example:sqlite            # ROWS=n for a different size
-//   LOG_LEVEL=debug bun example:sqlite
+//   pnpm example:sqlite            # ROWS=n for a different size
+//   LOG_LEVEL=debug pnpm example:sqlite
 //
 // Pass 2 reads and validates the same bytes and writes nothing: the row hash
 // already matches, so the upsert's WHERE clause rejects it. That number at the
 // end is the whole idempotency claim.
 //
-// Peak RSS here is not flat — 288, 412, 1058 MB across 250k/750k/1.5M rows,
-// against 182/205/187 MB with a counting sink. Not SQLite and not `run`: on Bun
-// < 1.4 a slow sink lets the HTTP response body run away. Left uncomfortable on
-// purpose; DESIGN.md has the rest.
+// A slow sink is the case that used to break bounded memory: on Bun < 1.4 peak
+// RSS ran to 288/412/1058 MB across 250k/750k/1.5M rows, against 182/205/187 MB
+// with a counting sink, because the HTTP response body filled whether or not
+// anyone read it. That is the fault this repo moved to Node to escape — see
+// DESIGN.md. Watch RSS while this runs; it should not track ROWS.
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
-import { httpSource } from "@gristmill/adapter-bun";
+import { httpSource } from "@gristmill/adapter-fetch";
 import { csvRows } from "@gristmill/parsers";
 import { productSchema } from "./product.ts";
 import { startFixture } from "./fixture.ts";

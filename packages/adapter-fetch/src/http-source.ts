@@ -12,9 +12,14 @@ import {
  * range throws RangeUnsupported rather than silently handing back the whole
  * body from offset zero. That silent case is the one that duplicates rows.
  *
+ * Nothing here bounds memory: undici's receive queue does, which is why the
+ * node:http adapter that paused its socket was deleted. DESIGN.md.
+ *
  * ponytail: no auth. Add a headers option when a feed actually needs one.
  * ponytail: assumes HEAD works. Servers that answer 405 need a ranged-GET
  * probe instead; add it with a test when one turns up.
+ * ponytail: `fetch` always decodes `content-encoding`. A feed needing its wire
+ * bytes wants the deleted node:http adapter back.
  */
 export function httpSource(): SourceReader {
   const headers = (extra?: Record<string, string>) => new Headers(extra);

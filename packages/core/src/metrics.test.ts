@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import { createLogger } from "./logger.ts";
 import { createMetrics } from "./metrics.ts";
 
@@ -17,23 +18,23 @@ test("throughput is computed over elapsed time", () => {
   m.observe(5000, 1_000_000);
 
   const r = m.report();
-  expect(r.rows).toBe(10_000);
-  expect(r.bytes).toBe(2_000_000);
-  expect(r.ms).toBe(2000);
-  expect(r.rowsPerSec).toBe(5000);
-  expect(r.mbPerSec).toBe(1);
+  assert.equal(r.rows, 10_000);
+  assert.equal(r.bytes, 2_000_000);
+  assert.equal(r.ms, 2000);
+  assert.equal(r.rowsPerSec, 5000);
+  assert.equal(r.mbPerSec, 1);
 });
 
 test("time-to-first-row ignores empty batches", () => {
   const c = clock();
   const m = createMetrics({ now: c.now });
-  expect(m.report().timeToFirstRowMs).toBeNull();
+  assert.equal(m.report().timeToFirstRowMs, null);
 
   c.advance(50);
   m.observe(0); // parser produced nothing yet
   c.advance(150);
   m.observe(10);
-  expect(m.report().timeToFirstRowMs).toBe(200);
+  assert.equal(m.report().timeToFirstRowMs, 200);
 });
 
 test("phases accumulate across calls and report a share", () => {
@@ -50,8 +51,8 @@ test("phases accumulate across calls and report a share", () => {
   }
 
   const { phases } = m.report();
-  expect(phases.parse).toEqual({ ms: 600, pct: 60 });
-  expect(phases.sink).toEqual({ ms: 400, pct: 40 });
+  assert.deepEqual(phases.parse, { ms: 600, pct: 60 });
+  assert.deepEqual(phases.sink, { ms: 400, pct: 40 });
 });
 
 test("counts tally by name", () => {
@@ -59,7 +60,7 @@ test("counts tally by name", () => {
   m.count("rejected");
   m.count("rejected", 4);
   m.count("unparseable");
-  expect(m.report().counts).toEqual({ rejected: 5, unparseable: 1 });
+  assert.deepEqual(m.report().counts, { rejected: 5, unparseable: 1 });
 });
 
 test("progress is throttled, not one line per batch", () => {
@@ -75,5 +76,5 @@ test("progress is throttled, not one line per batch", () => {
     c.advance(50); // 100 batches over 5 simulated seconds
     m.observe(10, 100);
   }
-  expect(lines.length).toBe(5);
+  assert.equal(lines.length, 5);
 });

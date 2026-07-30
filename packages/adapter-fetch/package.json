@@ -1,5 +1,5 @@
 {
-  "name": "@gristmill/adapter-bun",
+  "name": "@gristmill/adapter-fetch",
   "version": "0.0.0",
   "private": true,
   "type": "module",

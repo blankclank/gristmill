@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Where does coercion belong — a `normalize` stage, or the schema?
 //
 // A 2x2, because coercing in a transform also drags the domain rules in with it,
@@ -10,7 +10,7 @@
 //
 // Same rows in, same Product out, same accept count. Findings in DESIGN.md.
 //
-//   bun run bench:coerce
+//   pnpm bench:coerce
 
 import * as z from "zod";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -156,7 +156,7 @@ const candidates: Candidate[] = [
 ];
 
 console.log(
-  `${ROWS.toLocaleString()} rows, ${REPEATS} runs, best of. Bun ${Bun.version} (JavaScriptCore)\n`,
+  `${ROWS.toLocaleString()} rows, ${REPEATS} runs, best of. Node ${process.version} (V8)\n`,
 );
 
 const results: { name: string; ms: number; rowsPerSec: number; ok: number }[] = [];
@@ -165,9 +165,9 @@ for (const c of candidates) {
   let best = Infinity;
   let ok = 0;
   for (let i = 0; i < REPEATS; i++) {
-    const t = Bun.nanoseconds();
+    const t = performance.now();
     ok = c.run();
-    const ms = (Bun.nanoseconds() - t) / 1e6;
+    const ms = (performance.now() - t);
     if (ms < best) best = ms;
   }
   results.push({ name: c.name, ms: best, rowsPerSec: Math.round(ROWS / (best / 1000)), ok });

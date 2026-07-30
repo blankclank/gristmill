@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "validators": "bun run src/validators.ts",
-    "coerce": "bun run src/coerce-placement.ts",
-    "parsers": "bun run src/parsers.ts",
-    "memory": "bun run src/memory.ts"
+    "validators": "node src/validators.ts",
+    "coerce": "node src/coerce-placement.ts",
+    "parsers": "node src/parsers.ts",
+    "memory": "node --expose-gc src/memory.ts"
   },
   "dependencies": {
     "@gristmill/coerce": "workspace:*",
@@ -18,8 +18,7 @@
     "arktype": "^2.2.3",
     "zod": "^4.4.3",
     "@gristmill/parsers": "workspace:*",
-    "@gristmill/adapter-bun": "workspace:*",
-    "@gristmill/adapter-node": "workspace:*"
+    "@gristmill/adapter-fetch": "workspace:*"
   },
   "devDependencies": {
     "csv-parse": "^7.0.1",

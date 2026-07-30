@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import { openStore } from "./store.ts";
 
 const product = (id: string, over: Record<string, unknown> = {}) => ({
@@ -16,18 +17,18 @@ const product = (id: string, over: Record<string, unknown> = {}) => ({
 test("upsert inserts once, then writes only what changed", () => {
   const store = openStore(":memory:");
 
-  expect(store.upsert([product("a"), product("b")])).toBe(2);
-  expect(store.count()).toBe(2);
+  assert.equal(store.upsert([product("a"), product("b")]), 2);
+  assert.equal(store.count(), 2);
 
   // The claim the whole hash column exists for.
-  expect(store.upsert([product("a"), product("b")])).toBe(0);
+  assert.equal(store.upsert([product("a"), product("b")]), 0);
 
-  expect(store.upsert([product("a", { stock: 4 }), product("b")])).toBe(1);
-  expect(store.count()).toBe(2);
+  assert.equal(store.upsert([product("a", { stock: 4 }), product("b")]), 1);
+  assert.equal(store.count(), 2);
 
   // An array is one column, so a changed image has to move the hash too —
   // JSON.stringify is what makes that true, and a `.join()` would not.
-  expect(store.upsert([product("a", { stock: 4, images: ["https://example.test/z.jpg"] })])).toBe(1);
+  assert.equal(store.upsert([product("a", { stock: 4, images: ["https://example.test/z.jpg"] })]), 1);
 
   store.close();
 });

@@ -1,11 +1,11 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // Does a parser's footprint depend on how long the feed is?
 //
 // The claim the whole project rests on is that it does not: a 40 GB feed costs
 // the same as a 40 MB one, because nothing accumulates. This is the check that
 // fails if that stops being true.
 //
-//   bun run bench:memory
+//   pnpm bench:memory     # needs --expose-gc, which the script passes
 //
 // It does not: every column is flat across a 6x feed length. Nothing is ever
 // retained — a full collection at the end of every run leaves ~1 MB alive, and
@@ -14,13 +14,15 @@
 //
 // The sweep runs at two speeds because the unthrottled column is the sensitive
 // one, and it is what caught the last regression. Peak RSS is not the live heap
-// — freed memory goes back to JavaScriptCore's allocator, which returns pages to
-// the OS lazily, so a parser that churns garbage fast enough shows up here as
-// committed pages climbing with feed length while the heap itself stays a few
-// tens of MB. That is exactly what the XML column did on saxes: 222, 373, 568 MB
-// for the three sizes, against a ~1 MB retained figure that looked perfectly
-// healthy. Throttling below the rate at which the scavenger keeps up hid it.
-// Read the two columns together or a leak-shaped allocation pattern reads clean.
+// — freed memory goes back to the allocator, which returns pages to the OS
+// lazily, so a parser that churns garbage fast enough shows up here as committed
+// pages climbing with feed length while the heap itself stays a few tens of MB.
+// That is exactly what the XML column did on saxes: 222, 373, 568 MB for the
+// three sizes, against a ~1 MB retained figure that looked perfectly healthy.
+// Throttling below the rate at which the scavenger keeps up hid it. Read the two
+// columns together or a leak-shaped allocation pattern reads clean. (Those
+// figures were taken on JavaScriptCore; the shape of the trap is not specific
+// to it, but the numbers have not been re-taken on V8.)
 //
 // Three things this deliberately does not do, all because they measure the
 // harness rather than the parser:
@@ -36,7 +38,10 @@
 // two runs in one process measure the first plus the second, which is how a
 // monotonic series can look like growth when it is only accumulation.
 
-import { heapStats } from "bun:jsc";
+import { spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { getHeapStatistics } from "node:v8";
 import { csvRows, xmlRows } from "@gristmill/parsers";
 
 const SIZES = [200_000, 600_000, 1_200_000];
@@ -61,80 +66,100 @@ async function measure(format: Format, url: string) {
   let carry: Uint8Array | null = null;
   let at = 0;
   const up = body.getReader();
+
+  /** One upstream chunk, or null at end of stream. */
+  const next = async (): Promise<Uint8Array | null> => {
+    const { done, value } = await up.read();
+    // `value` is not narrowed by `done` under @types/node's stream/web types.
+    if (done || value === undefined) return null;
+    unread += value.byteLength;
+    at = 0;
+    return value;
+  };
+
   const source = new ReadableStream<Uint8Array>({
     async pull(c) {
-      if (carry === null) {
-        const { done, value } = await up.read();
-        if (done) return c.close();
-        unread += value.byteLength;
-        carry = value;
-        at = 0;
-      }
-      const end = Math.min(at + CHUNK, carry.byteLength);
-      c.enqueue(carry.subarray(at, end));
+      const buf = carry ?? (await next());
+      if (buf === null) return c.close();
+      carry = buf;
+
+      const end = Math.min(at + CHUNK, buf.byteLength);
+      c.enqueue(buf.subarray(at, end));
       unread -= end - at;
       if (unread > peakUnread) peakUnread = unread;
       at = end;
-      if (at >= carry.byteLength) carry = null;
+      if (at >= buf.byteLength) carry = null;
     },
   });
 
   let peakRss = 0;
   let rows = 0;
   const reader = (format === "csv" ? csvRows : xmlRows)(source).getReader();
-  const t = Bun.nanoseconds();
+  const t = performance.now();
   for (;;) {
     const { done } = await reader.read();
     if (done) break;
     rows++;
     if (rows % 2000 === 0) peakRss = Math.max(peakRss, process.memoryUsage.rss());
   }
-  const ms = (Bun.nanoseconds() - t) / 1e6;
+  const ms = (performance.now() - t);
 
   // Every row has been read and dropped, so whatever survives a full collection
   // is genuinely still referenced by the parser.
-  Bun.gc(true);
+  if (typeof globalThis.gc !== "function") {
+    throw new Error("run with --expose-gc, or `retained` measures uncollected garbage");
+  }
+  globalThis.gc();
   return {
     rows,
     peakRssMb: mb(peakRss),
     peakUnreadMb: mb(peakUnread),
-    retainedMb: mb(heapStats().heapSize),
+    retainedMb: mb(getHeapStatistics().used_heap_size),
     rowsPerSec: Math.round(rows / (ms / 1000)),
   };
 }
 
-const [, , childFormat, childUrl] = Bun.argv;
+/** A child's stdout, as text. */
+const output = (args: string[]) =>
+  new Promise<string>((ok, fail) => {
+    const p = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    p.stdout.setEncoding("utf8");
+    p.stdout.on("data", (d: string) => (out += d));
+    p.on("error", fail);
+    p.on("close", () => ok(out));
+  });
+
+const [, , childFormat, childUrl] = process.argv;
 if (childFormat) {
   console.log(JSON.stringify(await measure(childFormat as Format, childUrl!)));
 } else {
-  const server = Bun.resolveSync("@gristmill/fixtures/server", import.meta.dir);
+  const server = fileURLToPath(import.meta.resolve("@gristmill/fixtures/server"));
   const port = 8000 + Math.floor(Math.random() * 1000);
   const origin = `http://localhost:${port}`;
-  const proc = Bun.spawn(["bun", "run", server], {
+  const proc = spawn(process.execPath, [server], {
     env: { ...process.env, PORT: String(port) },
-    stdout: "ignore",
-    stderr: "inherit",
+    stdio: ["ignore", "ignore", "inherit"],
   });
   for (let i = 0; i < 100; i++) {
     try {
       await fetch(`${origin}/`);
       break;
     } catch {
-      await Bun.sleep(20);
+      await sleep(20);
     }
   }
 
   const run = async (format: Format, rows: number, bps?: number) => {
     const url =
       `${origin}/feed?rows=${rows}&format=${format}` + (bps === undefined ? "" : `&bps=${bps}`);
-    const out = await new Response(
-      Bun.spawn(["bun", "run", import.meta.path, format, url], { stdout: "pipe" }).stdout,
-    ).text();
+    // --expose-gc so the child's `retained` column means what it says.
+    const out = await output(["--expose-gc", import.meta.filename, format, url]);
     return JSON.parse(out) as Awaited<ReturnType<typeof measure>>;
   };
 
   console.log(
-    `Bun ${Bun.version} (JavaScriptCore), ${CHUNK / 1024} KB chunks, over HTTP, ` +
+    `Node ${process.version} (V8), ${CHUNK / 1024} KB chunks, over HTTP, ` +
       `one process per measurement`,
   );
   for (const format of ["csv", "xml"] as Format[]) {
@@ -156,44 +181,32 @@ if (childFormat) {
   }
 
   // The tables above drain as fast as the parser goes, so their read-ahead queue
-  // is always empty and every column reads clean — the fault below went unseen
-  // for four phases because of it. This is one `SourceReader` against a consumer
-  // held under wire speed: no parser, no sink. Runtime and adapter are separate
-  // arguments so the disagreeing cell exists. Needs `node` >= 22.6 on PATH.
-  const readAhead = async (bytes: number, runtime: "bun" | "node", adapter: "bun" | "node") => {
-    const script = `${import.meta.dir}/readahead.ts`;
-    const url = `${origin}/feed?bytes=${bytes}`;
-    const out = await new Response(
-      Bun.spawn([runtime, script, url, adapter], { stdout: "pipe" }).stdout,
-    ).text();
-    if (out.trim() === "") {
-      throw new Error(
-        `\`${runtime} ${script}\` produced no output. Is ${runtime} on PATH, and (for node) 22.6 or newer?`,
-      );
-    }
+  // is always empty and every column reads clean — the fault this catches went
+  // unseen for four phases because of it. This is one `SourceReader` against a
+  // consumer held under wire speed: no parser, no sink.
+  //
+  // Nothing here bounds memory on purpose. `httpSource` hands `res.body` over as
+  // fetch produced it, so this column is undici's receive queue, measured. Flat
+  // is the whole assertion — if it starts tracking feed length, the runtime
+  // stopped bounding reads and the project's one guarantee is gone. That is
+  // exactly what Bun did, and why this table exists. See DESIGN.md.
+  const readAhead = async (bytes: number) => {
+    const script = fileURLToPath(new URL("readahead.ts", import.meta.url));
+    const out = await output([script, `${origin}/feed?bytes=${bytes}`]);
+    if (out.trim() === "") throw new Error(`\`node ${script}\` produced no output`);
     return JSON.parse(out) as { readMb: number; peakRssMb: number };
   };
 
   console.log("\nREAD-AHEAD — consumer held to 20 MB/s, source unthrottled\n");
-  console.log("      feed   adapter-bun on Bun   adapter-node on Bun   adapter-node on Node");
+  console.log("      feed   peak RSS");
   for (const bytes of BYTE_SIZES) {
-    const bunAdapter = await readAhead(bytes, "bun", "bun");
-    // The claim, run rather than asserted: the runtime bounds memory, not the
-    // adapter. Worse than the cell on its left — Bun's compat buffers harder.
-    const nodeAdapterOnBun = await readAhead(bytes, "bun", "node");
-    const nodeAdapter = await readAhead(bytes, "node", "node");
-    console.log(
-      `${`${mb(bytes)} MB`.padStart(10)}   ${`${bunAdapter.peakRssMb} MB`.padStart(18)}` +
-        `   ${`${nodeAdapterOnBun.peakRssMb} MB`.padStart(18)}` +
-        `   ${`${nodeAdapter.peakRssMb} MB`.padStart(20)}`,
-    );
+    const r = await readAhead(bytes);
+    console.log(`${`${mb(bytes)} MB`.padStart(10)}   ${`${r.peakRssMb} MB`.padStart(8)}`);
   }
   console.log(
-    "\nOnly the last column stays flat. The first two climb with feed size because\n" +
-      "Bun fills a response body whether or not anyone is reading it — which is a\n" +
-      "property of the runtime, so porting the reader to `node:http` does not escape\n" +
-      "it. If the last column starts climbing, its socket pause stopped reaching the\n" +
-      "consumer's demand, and that is the one thing the adapter is for. See DESIGN.md.",
+    "\nFlat across the sweep, not the absolute number, is the result. No test in\n" +
+      "the suite covers this: one that reads as fast as it can never builds a\n" +
+      "read-ahead queue in the first place.",
   );
 
   proc.kill();

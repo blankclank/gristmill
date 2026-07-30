@@ -1,61 +1,62 @@
-import { expect, test } from "bun:test";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import { coerceStock } from "./stock.ts";
 
 test("one status, however the feed spells it", () => {
   for (const s of ["in_stock", "In Stock", "IN-STOCK", "instock", "available", "yes", "true"]) {
-    expect(coerceStock(s)).toBe("in_stock");
+    assert.equal(coerceStock(s), "in_stock");
   }
   for (const s of ["out_of_stock", "Out Of Stock", "sold out", "unavailable", "no", "false"]) {
-    expect(coerceStock(s)).toBe("out_of_stock");
+    assert.equal(coerceStock(s), "out_of_stock");
   }
 });
 
 test("the merchant's language, not ours", () => {
-  expect(coerceStock("på lager")).toBe("in_stock"); // da
-  expect(coerceStock("Ikke på lager")).toBe("out_of_stock");
-  expect(coerceStock("auf Lager")).toBe("in_stock"); // de
-  expect(coerceStock("ausverkauft")).toBe("out_of_stock");
-  expect(coerceStock("dostępny")).toBe("in_stock"); // pl
-  expect(coerceStock("en stock")).toBe("in_stock"); // fr
-  expect(coerceStock("rupture de stock")).toBe("out_of_stock");
+  assert.equal(coerceStock("på lager"), "in_stock"); // da
+  assert.equal(coerceStock("Ikke på lager"), "out_of_stock");
+  assert.equal(coerceStock("auf Lager"), "in_stock"); // de
+  assert.equal(coerceStock("ausverkauft"), "out_of_stock");
+  assert.equal(coerceStock("dostępny"), "in_stock"); // pl
+  assert.equal(coerceStock("en stock"), "in_stock"); // fr
+  assert.equal(coerceStock("rupture de stock"), "out_of_stock");
 });
 
 test("a quantity column doubles as an availability column", () => {
-  expect(coerceStock("12")).toBe("in_stock");
-  expect(coerceStock("0")).toBe("out_of_stock");
-  expect(coerceStock("-3")).toBe("out_of_stock");
-  expect(coerceStock(12)).toBe("in_stock");
-  expect(coerceStock(0)).toBe("out_of_stock");
+  assert.equal(coerceStock("12"), "in_stock");
+  assert.equal(coerceStock("0"), "out_of_stock");
+  assert.equal(coerceStock("-3"), "out_of_stock");
+  assert.equal(coerceStock(12), "in_stock");
+  assert.equal(coerceStock(0), "out_of_stock");
   // Grouped, because a merchant with over 999 units is not out of stock. These
   // read as the *word* "1234" if the noise strip runs before the number does.
-  expect(coerceStock("1 234")).toBe("in_stock");
-  expect(coerceStock("1,234")).toBe("in_stock");
-  expect(coerceStock("12.0")).toBe("in_stock");
+  assert.equal(coerceStock("1 234"), "in_stock");
+  assert.equal(coerceStock("1,234"), "in_stock");
+  assert.equal(coerceStock("12.0"), "in_stock");
 });
 
 test("neither in stock nor out of it", () => {
-  expect(coerceStock("preorder")).toBe("preorder");
-  expect(coerceStock("back-order")).toBe("backorder");
-  expect(coerceStock("Vorbestellung")).toBe("preorder");
+  assert.equal(coerceStock("preorder"), "preorder");
+  assert.equal(coerceStock("back-order"), "backorder");
+  assert.equal(coerceStock("Vorbestellung"), "preorder");
 });
 
 test("absent is not the same as no", () => {
-  expect(coerceStock("")).toBe("unknown");
-  expect(coerceStock("   ")).toBe("unknown");
-  expect(coerceStock(null)).toBe("unknown");
-  expect(coerceStock(undefined)).toBe("unknown");
-  expect(coerceStock("maybe")).toBe("unknown"); // what the fixture injects
-  expect(coerceStock(NaN)).toBe("unknown");
+  assert.equal(coerceStock(""), "unknown");
+  assert.equal(coerceStock("   "), "unknown");
+  assert.equal(coerceStock(null), "unknown");
+  assert.equal(coerceStock(undefined), "unknown");
+  assert.equal(coerceStock("maybe"), "unknown"); // what the fixture injects
+  assert.equal(coerceStock(NaN), "unknown");
 });
 
 test("feed values are untrusted keys", () => {
   // A plain object would hand back Object.prototype.constructor here.
-  expect(coerceStock("constructor")).toBe("unknown");
-  expect(coerceStock("toString")).toBe("unknown");
-  expect(coerceStock("__proto__")).toBe("unknown");
+  assert.equal(coerceStock("constructor"), "unknown");
+  assert.equal(coerceStock("toString"), "unknown");
+  assert.equal(coerceStock("__proto__"), "unknown");
 });
 
 test("booleans, for parsers that already coerced", () => {
-  expect(coerceStock(true)).toBe("in_stock");
-  expect(coerceStock(false)).toBe("out_of_stock");
+  assert.equal(coerceStock(true), "in_stock");
+  assert.equal(coerceStock(false), "out_of_stock");
 });

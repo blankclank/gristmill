@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { ReadableWritablePair } from "node:stream/web";
+import { test } from "node:test";
+import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { run } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
@@ -69,10 +72,10 @@ test("every row reaches the sink exactly once, in batches", async () => {
     },
   });
 
-  expect(batches).toEqual([1000, 1000, 500]);
-  expect(report.rows).toBe(2500);
-  expect(new Set(seen).size).toBe(2500); // nothing delivered twice
-  expect(report.bytes).toBe(new TextEncoder().encode(rowsText(2500)).byteLength);
+  assert.deepEqual(batches, [1000, 1000, 500]);
+  assert.equal(report.rows, 2500);
+  assert.equal(new Set(seen).size, 2500); // nothing delivered twice
+  assert.equal(report.bytes, new TextEncoder().encode(rowsText(2500)).byteLength);
 });
 
 test("a remainder smaller than one batch still flushes", async () => {
@@ -85,7 +88,7 @@ test("a remainder smaller than one batch still flushes", async () => {
     quiet: true,
     sink: (b) => void batches.push(b.length),
   });
-  expect(batches).toEqual([5]);
+  assert.deepEqual(batches, [5]);
 });
 
 test("ctx.count lands in the returned report", async () => {
@@ -101,13 +104,13 @@ test("ctx.count lands in the returned report", async () => {
       for (const row of batch) if (row.endsWith("7")) count("lucky");
     },
   });
-  expect(report.counts).toEqual({ "streams-opened": 1, lucky: 10 });
-  expect(report.phases.sink).toBeDefined();
-  expect(report.timeToFirstRowMs).not.toBeNull();
+  assert.deepEqual(report.counts, { "streams-opened": 1, lucky: 10 });
+  assert.notEqual(report.phases.sink, undefined);
+  assert.notEqual(report.timeToFirstRowMs, null);
 });
 
 test("a failing sink surfaces instead of being swallowed", async () => {
-  await expect(
+  await assert.rejects(
     run({
       source: memorySource(rowsText(5000)),
       ref,
@@ -118,7 +121,8 @@ test("a failing sink surfaces instead of being swallowed", async () => {
         throw new Error("store is down");
       },
     }),
-  ).rejects.toThrow("store is down");
+    /store is down/,
+  );
 });
 
 test("stat's etag is pinned onto the read", async () => {
@@ -132,7 +136,7 @@ test("stat's etag is pinned onto the read", async () => {
     },
   };
   await run({ source: spy, ref, parse: lines, quiet: true, sink: () => {} });
-  expect(opened).toBe('W/"mem"');
+  assert.equal(opened, 'W/"mem"');
 });
 
 // --- normalize + schema ------------------------------------------------------
@@ -174,16 +178,16 @@ test("schema splits the batch and types what the sink receives", async () => {
     },
   });
 
-  expect(kept.length).toBe(50);
-  expect(kept.every((r) => r.n % 2 === 0)).toBe(true);
+  assert.equal(kept.length, 50);
+  assert.equal(kept.every((r) => r.n % 2 === 0), true);
   // issues.rows is the only rejection count — counts is for the caller's tallies.
-  expect(report.counts.rejected).toBeUndefined();
-  expect(report.issues.rows).toBe(50);
-  expect(report.issues.byPath).toEqual({ n: 50 });
+  assert.equal(report.counts.rejected, undefined);
+  assert.equal(report.issues.rows, 50);
+  assert.deepEqual(report.issues.byPath, { n: 50 });
   // Throughput counts rows read, not rows kept.
-  expect(report.rows).toBe(100);
-  expect(report.phases.normalize).toBeDefined();
-  expect(report.phases.validate).toBeDefined();
+  assert.equal(report.rows, 100);
+  assert.notEqual(report.phases.normalize, undefined);
+  assert.notEqual(report.phases.validate, undefined);
 });
 
 test("the issue sample is bounded but the counts are complete", async () => {
@@ -200,10 +204,10 @@ test("the issue sample is bounded but the counts are complete", async () => {
   });
 
   // A feed where everything fails must not OOM the process reporting on it.
-  expect(report.issues.sample.length).toBe(10);
-  expect(report.issues.rows).toBe(2500);
-  expect(report.issues.byPath.n).toBe(2500);
-  expect(report.issues.sample[0]).toEqual({ row: 1, path: "n", message: "odd" });
+  assert.equal(report.issues.sample.length, 10);
+  assert.equal(report.issues.rows, 2500);
+  assert.equal(report.issues.byPath.n, 2500);
+  assert.deepEqual(report.issues.sample[0], { row: 1, path: "n", message: "odd" });
 });
 
 test("row numbers in issues are absolute, not batch-relative", async () => {
@@ -217,8 +221,8 @@ test("row numbers in issues are absolute, not batch-relative", async () => {
     quiet: true,
     sink: () => {},
   });
-  expect(report.issues.sample.map((s) => s.row).slice(0, 3)).toEqual([1, 3, 5]);
-  expect(report.issues.sample.at(-1)!.row).toBe(299);
+  assert.deepEqual(report.issues.sample.map((s) => s.row).slice(0, 3), [1, 3, 5]);
+  assert.equal(report.issues.sample.at(-1)!.row, 299);
 });
 
 test("without a schema, transform in parse — the element type follows", async () => {
@@ -238,7 +242,7 @@ test("without a schema, transform in parse — the element type follows", async 
     quiet: true,
     sink: (batch) => void seen.push(...batch),
   });
-  expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // numbers, not strings
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // numbers, not strings
 });
 
 test("an async schema is awaited, a sync one is not", async () => {
@@ -262,9 +266,9 @@ test("an async schema is awaited, a sync one is not", async () => {
     quiet: true,
     sink: () => {},
   });
-  expect(sawPromise).toBe(true);
-  expect(report.issues.rows).toBe(0);
-  expect(report.rows).toBe(20);
+  assert.equal(sawPromise, true);
+  assert.equal(report.issues.rows, 0);
+  assert.equal(report.rows, 20);
 });
 
 /**
@@ -275,10 +279,15 @@ test("an async schema is awaited, a sync one is not", async () => {
 class MaxProps {
   readonly version = 1 as const;
   readonly vendor = "test";
-  constructor(private readonly max: number) {}
+  // A `#` field, not a parameter property: Node strips types, so anything that
+  // needs codegen is out (see `erasableSyntaxOnly` in tsconfig.base.json).
+  readonly #max: number;
+  constructor(max: number) {
+    this.#max = max;
+  }
   validate(value: unknown): StandardSchemaV1.Result<number> {
     const n = Number(value);
-    return n <= this.max ? { value: n } : { issues: [{ message: "too big", path: ["n"] }] };
+    return n <= this.#max ? { value: n } : { issues: [{ message: "too big", path: ["n"] }] };
   }
 }
 
@@ -292,7 +301,7 @@ test("a schema whose validate is a method keeps its receiver", async () => {
     quiet: true,
     sink: () => {},
   });
-  expect(report.issues.rows).toBe(5); // 5..9 rejected, 0..4 kept
+  assert.equal(report.issues.rows, 5); // 5..9 rejected, 0..4 kept
 });
 
 test("fetch and parse are separated — a slow source shows up as fetch", async () => {
@@ -310,7 +319,7 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
       return new ReadableStream<Uint8Array>({
         async pull(c) {
           if (at >= bytes.byteLength) return c.close();
-          await Bun.sleep(20);
+          await sleep(20);
           c.enqueue(bytes.subarray(at, (at += 4096)));
         },
       });
@@ -325,11 +334,11 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
     sink: () => {},
   });
 
-  expect(report.phases.fetch!.ms).toBeGreaterThan(100);
-  expect(report.phases.parse!.ms).toBeLessThan(report.phases.fetch!.ms);
+  assert.ok(report.phases.fetch!.ms > 100, `fetch was ${report.phases.fetch!.ms}ms`);
+  assert.ok(report.phases.parse!.ms < report.phases.fetch!.ms, `parse ${report.phases.parse!.ms}ms, fetch ${report.phases.fetch!.ms}ms`);
   // Phases still account for the whole run rather than double-counting it.
   const summed = Object.values(report.phases).reduce((a, p) => a + p.ms, 0);
-  expect(summed).toBeLessThanOrEqual(report.ms + 5);
+  assert.ok(summed <= report.ms + 5, `phases summed to ${summed}, run was ${report.ms}ms`);
 });
 
 test("time spent in the flush is not charged to fetch", async () => {
@@ -352,7 +361,7 @@ test("time spent in the flush is not charged to fetch", async () => {
           // A zero timer, not Promise.resolve(): a microtask resolves at the
           // next await and is never in flight during the flush, while a real
           // socket read resolves on IO and is.
-          await Bun.sleep(0);
+          await sleep(0);
           if (at >= bytes.byteLength) return c.close();
           c.enqueue(bytes.subarray(at, (at += 4096)));
         },
@@ -377,10 +386,13 @@ test("time spent in the flush is not charged to fetch", async () => {
     sink: () => {},
   });
 
-  expect(report.phases.normalize!.ms).toBeGreaterThan(50);
+  assert.ok(
+    report.phases.normalize!.ms > 50,
+    `normalize was ${report.phases.normalize!.ms}ms`,
+  );
   // Under 20ms across the whole run: an in-memory source never makes anyone
   // wait, so anything larger is flush time that leaked into the read window.
-  expect(report.phases.fetch!.ms).toBeLessThan(20);
+  assert.ok(report.phases.fetch!.ms < 20, `fetch was ${report.phases.fetch!.ms}ms`);
 });
 
 test("time-to-first-row is the first row, not the first batch", async () => {
@@ -405,9 +417,9 @@ test("time-to-first-row is the first row, not the first batch", async () => {
     sink: () => {},
   });
 
-  expect(report.phases.normalize!.ms).toBeGreaterThan(100);
+  assert.ok(report.phases.normalize!.ms > 100, `normalize was ${report.phases.normalize!.ms}ms`);
   // Well inside one batch's normalize: taking it at flush time cannot land here.
-  expect(report.timeToFirstRowMs).toBeLessThan(50);
+  assert.ok(report.timeToFirstRowMs! < 50, `ttfr was ${report.timeToFirstRowMs}ms`);
 });
 
 test("chunkBytes caps what parse is handed, whatever the source answers with", async () => {
@@ -438,10 +450,10 @@ test("chunkBytes caps what parse is handed, whatever the source answers with", a
     sink: () => {},
   });
 
-  expect(report.rows).toBe(500);
-  expect(report.bytes).toBe(total); // counted where they arrived, not per slice
-  expect(Math.max(...sizes)).toBe(256);
-  expect(sizes.length).toBe(Math.ceil(total / 256));
+  assert.equal(report.rows, 500);
+  assert.equal(report.bytes, total); // counted where they arrived, not per slice
+  assert.equal(Math.max(...sizes), 256);
+  assert.equal(sizes.length, Math.ceil(total / 256));
 });
 
 test("a chunkBytes that cannot make progress is refused, not hung", async () => {
@@ -449,7 +461,7 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
   // never advances: 100,000 empty chunks and still going, in a run that has no
   // way to fail on its own.
   for (const chunkBytes of [0, -1, NaN]) {
-    await expect(
+    await assert.rejects(
       run({
         source: memorySource(rowsText(10)),
         ref,
@@ -458,6 +470,7 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
         quiet: true,
         sink: () => {},
       }),
-    ).rejects.toThrow(/chunkBytes must be at least 1/);
+      /chunkBytes must be at least 1/,
+    );
   }
 });
