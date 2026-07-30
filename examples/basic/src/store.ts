@@ -1,0 +1,84 @@
+import { Database } from "bun:sqlite";
+import type { z } from "zod";
+import type { productSchema } from "./product.ts";
+
+type Product = z.output<typeof productSchema>;
+
+/**
+ * The SQLite sink. No port and no package: `sink(batch, ctx)` is already the
+ * seam. `bun:sqlite` ships with the runtime, so there is nothing to abstract.
+ */
+export type Store = {
+  /** One transaction. Returns rows that were inserted or actually changed. */
+  upsert(batch: Product[]): number;
+  count(): number;
+  close(): void;
+};
+
+export function openStore(path: string): Store {
+  const db = new Database(path, { create: true });
+
+  // The standard bulk-load pair. FULL buys durability against power loss, which
+  // a re-runnable import does not need.
+  db.run("PRAGMA journal_mode = WAL");
+  db.run("PRAGMA synchronous = NORMAL");
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS products (
+      id           TEXT PRIMARY KEY,
+      title        TEXT    NOT NULL,
+      price_minor  INTEGER NOT NULL,
+      currency     TEXT    NOT NULL,
+      stock        INTEGER NOT NULL,
+      availability TEXT    NOT NULL,
+      updated_at   INTEGER NOT NULL,
+      images       TEXT    NOT NULL,
+      hash         TEXT    NOT NULL
+    )
+  `);
+
+  /**
+   * Idempotency is the WHERE clause: an unchanged row fails the predicate, so
+   * SQLite writes nothing and `changes` skips it. In application code this would
+   * be a SELECT per row.
+   */
+  const upsertOne = db.query(`
+    INSERT INTO products (id, title, price_minor, currency, stock, availability, updated_at, images, hash)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title, price_minor = excluded.price_minor, currency = excluded.currency,
+      stock = excluded.stock, availability = excluded.availability, updated_at = excluded.updated_at,
+      images = excluded.images, hash = excluded.hash
+    WHERE products.hash <> excluded.hash
+  `);
+
+  const counter = db.query<{ n: number }, []>("SELECT count(*) AS n FROM products");
+
+  // Bound once; a transaction per call recompiles BEGIN/COMMIT every batch.
+  const tx = db.transaction((batch: Product[]) => {
+    let changed = 0;
+    for (const p of batch) {
+      const images = JSON.stringify(p.images);
+      // Exactly the written columns, in write order, so "hash matches" and "row
+      // unchanged" cannot drift. NUL-separated: a space can appear inside a title
+      // and shift the field boundaries into a different row's hash. wyhash not SHA-256: a collision costs one missed
+      // update, not a corrupt row, and a digest per row of 40 GB costs more.
+      const hash = String(
+        Bun.hash(
+          `${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
+            `${p.availability}\0${p.updatedAt}\0${images}`,
+        ),
+      );
+      changed += upsertOne.run(
+        p.id, p.title, p.priceMinor, p.currency, p.stock, p.availability, p.updatedAt, images, hash,
+      ).changes;
+    }
+    return changed;
+  });
+
+  return {
+    upsert: (batch) => tx(batch),
+    count: () => counter.get()!.n,
+    close: () => db.close(),
+  };
+}

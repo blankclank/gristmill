@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start:csv": "bun run src/csv.ts",
-    "start:xml": "bun run src/xml.ts"
+    "start:xml": "bun run src/xml.ts",
+    "start:sqlite": "bun run src/sqlite.ts"
   },
   "dependencies": {
     "@gristmill/adapter-bun": "workspace:*",

@@ -13,6 +13,7 @@
     "kill": "bunx kill-port",
     "example:csv": "bun run examples/basic/src/csv.ts",
     "example:xml": "bun run examples/basic/src/xml.ts",
+    "example:sqlite": "bun run examples/basic/src/sqlite.ts",
     "bench:validators": "bun run packages/bench/src/validators.ts",
     "bench:coerce": "bun run packages/bench/src/coerce-placement.ts",
     "bench:parsers": "bun run packages/bench/src/parsers.ts",
