@@ -15,16 +15,14 @@
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";
-import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
 import { httpSource } from "@gristmill/adapter-fetch";
 import { csvRows } from "@gristmill/parsers";
-import { productSchema } from "./product.ts";
-import { startFixture } from "./fixture.ts";
+import { csvProduct, productSchema } from "./product.ts";
+import { csvFeed, startFixture } from "./fixture.ts";
 import { openStore } from "./store.ts";
 
 // The other examples have no knob; a sweep needs a fresh process per size.
 const ROWS = Number(process.env.ROWS ?? 250_000);
-const BAD = 0.001;
 const BATCH_SIZE = 1000;
 const DB = "/tmp/gristmill-example.db";
 
@@ -36,13 +34,9 @@ for (const suffix of ["", "-wal", "-shm"]) {
   }
 }
 
-const fixture = await startFixture();
-const feed =
-  `${fixture.origin}/feed?rows=${ROWS}&bad=${BAD}` +
-  `&fields=id,title,price:priceLocale,currency,stock,availability:availabilityMessy,` +
-  `updatedAt,img:additionalImage[3]`;
-
-const store = openStore(DB);
+using fixture = await startFixture();
+const feed = csvFeed(fixture.origin, ROWS);
+using store = openStore(DB);
 
 async function pass(label: string) {
   let changed = 0;
@@ -53,18 +47,7 @@ async function pass(label: string) {
     batchSize: BATCH_SIZE,
 
     parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
-
-    normalize: (row) => ({
-      id: row.id,
-      title: row.title,
-      priceMinor: coerceMoney(row.price, { currency: row.currency })?.minor,
-      currency: row.currency,
-      stock: coerceInt(row.stock),
-      availability: coerceStock(row.availability),
-      updatedAt: coerceDate(row.updatedAt),
-      images: [row.img_0, row.img_1, row.img_2].filter(Boolean),
-    }),
-
+    normalize: csvProduct,
     schema: productSchema,
 
     // One transaction per batch, and where the backpressure comes from.
@@ -89,6 +72,3 @@ console.log(
     ? "\nre-import wrote nothing — the feed was unchanged, so the store was too"
     : `\n${rewritten} rows rewritten on an unchanged feed — the hash is not stable`,
 );
-
-store.close();
-fixture.kill();

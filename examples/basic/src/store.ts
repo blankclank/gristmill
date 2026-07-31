@@ -8,7 +8,7 @@ type Product = z.output<typeof productSchema>;
  * The SQLite sink. No port and no package: `sink(batch, ctx)` is already the
  * seam. `node:sqlite` ships with the runtime, so there is nothing to abstract.
  */
-export type Store = {
+export type Store = Disposable & {
   /** One transaction. Returns rows that were inserted or actually changed. */
   upsert(batch: Product[]): number;
   count(): number;
@@ -112,9 +112,12 @@ export function openStore(path: string): Store {
     }
   };
 
+  const close = () => db.close();
   return {
     upsert,
     count: () => Number((counter.get() as { n: number }).n),
-    close: () => db.close(),
+    close,
+    // So `using store = openStore(path)` closes it when an import throws.
+    [Symbol.dispose]: close,
   };
 }

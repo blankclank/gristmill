@@ -1,5 +1,10 @@
+// The fake feed server: how to start one, and the URLs it answers. Nothing here
+// is part of the lesson — it exists so the examples have gigabytes to read
+// without checking gigabytes into git. See product.ts for the lesson.
+
 import { spawn } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -9,28 +14,66 @@ import { fileURLToPath } from "node:url";
  * so generating the feed starves the code reading it, and every number the
  * pipeline reports becomes a measurement of that instead: time-to-first-row went
  * 48ms -> 2738ms and peak RSS 183MB -> 753MB on an identical 400k feed.
+ *
+ * Take it with `using`, not a plain `const`: disposal is what kills the child
+ * when the run throws. A trailing `kill()` only runs when nothing went wrong,
+ * which is the case where cleanup matters least — the other one leaves a server
+ * behind still holding its port.
  */
-export async function startFixture(): Promise<{ origin: string; kill: () => void }> {
+export async function startFixture(): Promise<{ origin: string } & Disposable> {
   // Resolved through the workspace, not by counting ../ up to the repo root.
   const server = fileURLToPath(import.meta.resolve("@gristmill/fixtures/server"));
-  const port = 8000 + Math.floor(Math.random() * 1000);
-  const origin = `http://localhost:${port}`;
 
-  // `process.execPath`, not "node": the child must be the same runtime as the
-  // parent, whatever is on PATH.
   const proc = spawn(process.execPath, [server], {
-    env: { ...process.env, PORT: String(port) },
-    stdio: ["ignore", "ignore", "inherit"],
+    // Port 0, and the child prints whichever one the OS gave it. That line is
+    // both the address and the readiness signal: a guessed port can collide with
+    // a server that answers, and then the example measures someone else's.
+    //
+    // `process.execPath`, not "node": the child must be the same runtime as the
+    // parent, whatever is on PATH.
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
   });
+  const dispose = () => void proc.kill();
 
-  for (let i = 0; i < 100; i++) {
-    try {
-      await fetch(`${origin}/`);
-      return { origin, kill: () => void proc.kill() };
-    } catch {
-      await sleep(20);
-    }
+  const lines = createInterface({ input: proc.stdout });
+  const [banner] = await once(lines, "line", { signal: AbortSignal.timeout(10_000) }).catch(() => {
+    dispose();
+    throw new Error("fixture server never printed its origin");
+  });
+  lines.close();
+  // Nothing reads the pipe after this, and a full one blocks the child.
+  proc.stdout.resume();
+
+  const origin = String(banner).match(/http:\/\/\S+/)?.[0];
+  if (origin === undefined) {
+    dispose();
+    throw new Error(`fixture server said something unexpected: ${banner}`);
   }
-  proc.kill();
-  throw new Error(`fixture server never came up on ${port}`);
+  return { origin, [Symbol.dispose]: dispose };
 }
+
+// --- what the fixture serves -------------------------------------------------
+
+/** Fraction of rows the fixture makes invalid on purpose. */
+const BAD = 0.001;
+
+/** Everything both formats carry. XML adds the two nested ones below. */
+const FIELDS =
+  "id,title,price:priceLocale,currency,stock,availability:availabilityMessy," +
+  "updatedAt,img:additionalImage[3]";
+
+export const csvFeed = (origin: string, rows: number): string =>
+  `${origin}/feed?rows=${rows}&bad=${BAD}&fields=${FIELDS}`;
+
+/**
+ * Everything CSV cannot express: a nested <shipping> group, a repeated image
+ * link, and a `g:` prefix on every tag that the feed never declares.
+ *
+ * No throttle. `&bps=` was load-bearing on the old XML parser, whose allocation
+ * rate outran the collector; the hand-written one made it a knob nobody turned.
+ * `pnpm bench:memory` still throttles, which is where it belonged all along.
+ */
+export const xmlFeed = (origin: string, rows: number): string =>
+  `${origin}/feed?rows=${rows}&bad=${BAD}&format=xml&ns=g` +
+  `&fields=${FIELDS},shipping.country:countryCode,shipping.price:priceIso`;
