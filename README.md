@@ -4,9 +4,9 @@
 grinds them into a normalised store in bounded memory — a 40 GB file runs at the same RSS as a
 40 MB one. Memory is a function of batch size, not file size.
 
-Node 24, pnpm, and no build step: Node strips the types, so every package's `exports` points
-straight at `src/`. Runtime-specific calls sit behind ports — `@gristmill/core` has no `node:`
-import at all.
+Node 26, pnpm, and no build step: Node strips the types, so every package's `exports` points
+straight at `src/`. Every source and I/O call sits behind a port — `@gristmill/core` ships no
+`node:` import at all, only its colocated tests have one.
 
 [DESIGN.md](DESIGN.md) — why everything is the way it is, what was measured, and what is next.
 
@@ -14,7 +14,7 @@ import at all.
 
 ```
 packages/
-  core/          @gristmill/core          pipeline, ports, batching, validation — zero runtime imports
+  core/          @gristmill/core          pipeline, ports, batching, validation — ships no `node:` imports
   parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML, no dependencies
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   adapter-fetch/ @gristmill/adapter-fetch the SourceReader, over global fetch. 57 lines

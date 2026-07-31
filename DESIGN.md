@@ -7,8 +7,9 @@ That is this project.*
 **Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a worker
 that runs continuously, pulls feeds from object storage, and grinds them into a normalised store.
 
-**Runs on Node 24, from TypeScript source.** Node strips the types, so there is no build step.
-Every runtime-specific API sits behind a port: `@gristmill/core` has no `node:` import at all.
+**Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step.
+Every source and I/O call sits behind a port: `@gristmill/core` ships no `node:` import at all —
+only its colocated tests have one.
 
 Layout and commands are in [README.md](README.md). This file is why, what was measured, and what
 is next. Where a measurement contradicted a recommendation, both are kept — the reversals are the
@@ -24,8 +25,9 @@ useful part.
    something buffers.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
-4. **Runtime-swappable.** Node today; another runtime should cost an adapter set, not a rewrite
-   of the pipeline. This has been exercised once, for real — see the runtime section.
+4. **Source- and sink-swappable.** A feed may live on S3, on disk, or behind HTTP, and land in
+   SQLite, Postgres or a queue. A source costs an adapter behind `SourceReader`; a sink is a
+   callback `run()` awaits. Neither costs a rewrite of the pipeline.
 5. **Upstream-agnostic.** A job may arrive from HTTP, a queue, a Kafka topic, an S3 event, or
    cron. The pipeline must not know or care which.
 
@@ -144,7 +146,7 @@ wired into the pipeline.
 
 ## Ports and adapters
 
-| Port | Node adapter | Built? |
+| Port | Adapter | Built? |
 |---|---|---|
 | `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 57 lines | yes |
 | `SourceReader` (s3) | `@aws-sdk/client-s3` + `Range` header | no |
@@ -162,10 +164,10 @@ Two notes that actually bite:
 
 - **The S3 adapter is the one with real work in it.** `@aws-sdk/client-s3` needs a `Range` header
   per read and its own multipart handling. Budget more code than the port's shape suggests.
-- **Kafka client choice is a port-boundary decision, not a preference.** `kafkajs` is pure JS and
-  runs anywhere; `confluent-kafka-javascript` wraps librdkafka natively, which is faster and pins
-  the adapter to Node. Default to `kafkajs`, and if throughput later demands librdkafka, the app
-  config must reflect that the adapter is no longer portable.
+- **Kafka client choice is an install-time decision, not a preference.** `kafkajs` is pure JS and
+  installs anywhere; `confluent-kafka-javascript` wraps librdkafka natively, which is faster but
+  drags in a prebuilt binary per platform and a compiler when there isn't one. Default to
+  `kafkajs`, and pay the native binding only once throughput actually demands it.
 
 ---
 
@@ -208,27 +210,30 @@ HTTP body actually delivers:
 ```
 CSV — 200,000 rows, 53 MB          XML — 200,000 rows, 97 MB
 parser            rows/s   vs      parser                  rows/s   vs     usable
-uDSV              1,298k  0.52x    saxes, tags only          268k  0.85x   —
-ours                672k  1.00x    ours                      228k  1.00x   ships
-csv-parse           136k  4.94x    htmlparser2, tags only    214k  1.07x   no
-                                   saxophone, tags only      206k  1.11x   no
-                                   sax-wasm, tags only       109k  2.09x   yes
+uDSV              1,578k  0.51x    saxes, tags only          260k  0.80x   —
+ours                803k  1.00x    saxophone, tags only      209k  0.99x   no
+csv-parse           136k  5.92x    ours                      207k  1.00x   ships
+                                   htmlparser2, tags only    203k  1.02x   no
+                                   sax-wasm, tags only       110k  1.89x   yes
 ```
 
 The `tags only` rows build no rows — they count tag events and throw the document away, so each
 is that library's ceiling rather than a candidate. Ours is the only XML entry that materialises a
-node per row and it still clears every ceiling but one.
+node per row, and it lands *among* those ceilings rather than behind them: saxophone and
+htmlparser2 sit within 3% either side, which is a tie rather than a win, and only `saxes` is
+clearly ahead. Both of the two it ties with are unusable for the reasons below, so the tie costs
+nothing — but the earlier claim that it cleared every ceiling but one did not survive a re-run.
 
-**`csv-parse` is 4.9x slower than 70 lines of hand-written scanning.** The memory argument that
+**`csv-parse` is 5.9x slower than 70 lines of hand-written scanning.** The memory argument that
 originally justified it does not separate them — both stream, both stay flat — so the constraint
 that ruled out PapaParse never distinguished these two at all.
 
-**uDSV is 1.9x faster still and was rejected on correctness.** Given a three-column header and a
+**uDSV is 2x faster still and was rejected on correctness.** Given a three-column header and a
 short row it merges that row with the next instead of padding: `1,ok` followed by `2,ok,9.99`
 comes back as one record with `title: "ok\n2"`. Ragged rows are routine in affiliate feeds, and
 fusing two products into one is worse than any throughput number is good.
 
-**The two libraries that beat `saxes` both fail on semantics.** `saxophone` does not decode
+**The two libraries ours ties with both fail on semantics.** `saxophone` does not decode
 entities — `Steel &amp; Oak` and `caf&#233;` arrive raw, attributes come back as an unparsed
 string, and malformed input neither errors nor finishes: the run hangs. `htmlparser2` applies HTML
 error recovery even in `xmlMode`, so `<item><title>dangling<item>` invents the missing close tags
@@ -243,7 +248,7 @@ throughput barely shows it, because garbage that dies immediately is cheap to co
 up as peak RSS climbing with feed length while the live heap stayed flat.
 
 So XML is ours too, on the same strategy as CSV: jump to the next `<` with `indexOf`, slice
-between, and walk character by character only inside a tag. `@gristmill/parsers` has no runtime
+between, and walk character by character only inside a tag. `@gristmill/parsers` has no
 dependencies. Where the allocations went:
 
 - Close tags compare in place against the name the start tag interned, so unwinding an element
@@ -307,14 +312,14 @@ the last regression:
 
 ```
 CSV          full speed              throttled to 40 MB/s   unread   retained
-  200,000     133 MB @ 241,880/s     131.5 MB @ 150,154/s     0 MB    11.6 MB
-  600,000   129.9 MB @ 249,478/s     128.2 MB @ 149,022/s     0 MB    11.6 MB
-1,200,000   129.2 MB @ 245,080/s     128.8 MB @ 148,351/s     0 MB    11.6 MB
+  200,000   132.3 MB @ 252,654/s     131.5 MB @ 150,219/s     0 MB    12.3 MB
+  600,000   129.3 MB @ 224,996/s     129.5 MB @ 149,033/s     0 MB    12.3 MB
+1,200,000   134.4 MB @ 265,339/s     129.9 MB @ 148,339/s     0 MB    12.3 MB
 
 XML          full speed              throttled to 40 MB/s   unread   retained
-  200,000     155 MB @ 122,894/s     141.1 MB @  82,332/s     0 MB    11.7 MB
-  600,000   177.9 MB @ 124,295/s     172.9 MB @  81,980/s     0 MB    11.7 MB
-1,200,000   172.3 MB @ 121,435/s     175.8 MB @  81,775/s     0 MB    11.7 MB
+  200,000   176.4 MB @ 151,279/s       149 MB @  82,305/s     0 MB    12.4 MB
+  600,000   181.1 MB @ 124,109/s     157.4 MB @  81,982/s     0 MB    12.4 MB
+1,200,000   177.4 MB @ 146,222/s     156.4 MB @  81,771/s     0 MB    12.4 MB
 ```
 
 Nothing accumulates: `unread` is the bytes fetched but not yet parsed, and `retained` is
@@ -331,67 +336,35 @@ the input array in every number.
 On `saxes` the same three sizes read 222, 373 and 568 MB unthrottled against ~110 MB throttled,
 and that gap was diagnosed wrong twice. The heap was never what grew: sampled every 50k rows it
 oscillated between 3 and 60 MB and never trended. What grew was committed pages — freed memory
-went back to JavaScriptCore's block allocator, which returns pages to the OS on a lazy scavenger,
-and above roughly 40 MB/s of ingest the allocation rate outran the decommit rate.
+went back to the allocator, which returns pages to the OS only on a lazy scavenger, and above
+roughly 40 MB/s of ingest the allocation rate outran the decommit rate.
 
-Worth knowing because **every GC knob was the wrong fix and all of them measured as noise**:
-`forceRAMSize` at 256 MB gave 531 MB against a 579 MB baseline, at 64 MB it gave 708 MB,
-`useConcurrentGC=false` gave 695 MB, a forced collection every 100k rows gave 659 MB — inside the
-±15% band, in both directions. Micro-optimising the parser did not work either. The only lever
-that ever moved the symptom was capping the read rate. The fix was to stop producing the garbage,
-which is what the hand-written XML tokeniser did.
+Worth knowing because **every GC knob was the wrong fix and all of them measured as noise** — heap
+sizing in both directions, disabling concurrent collection, forcing a collection every 100k rows,
+all inside the ±15% band. Micro-optimising the parser did not work either. The only lever that ever
+moved the symptom was capping the read rate. The fix was to stop producing the garbage, which is
+what the hand-written XML tokeniser did.
 
-### Bounded memory needs a runtime that can be slowed down
+(Those numbers predate the move to Node and the knobs were engine-specific; the conclusion is not.
+Allocating a node per element is what cost the memory, on any engine.)
 
-**This is the section that decided the runtime.** The project was written in Bun and moved to
-Node 24, for this reason alone.
+### Bounded memory needs a source that can be slowed down
 
 Everything above holds while the sink is fast. Put a real writer behind it — SQLite, one
-transaction per batch, `examples/basic/src/sqlite.ts` — and on Bun peak RSS scaled with feed
-length again:
+transaction per batch, `examples/basic/src/sqlite.ts` — and the flat line survives only because a
+consumer can slow the response down. Read demand has to reach the socket; where it doesn't, bytes
+pile up ahead of a slow sink and peak RSS scales with feed length again, however the reader is
+written. That is the property Node was picked for and the reason this project moved here from the
+runtime it was written on — `git log` has the comparison. The finding that outlived it: a
+`SourceReader` cannot fix bytes arriving faster than anyone asked for them.
 
-```
-   rows     Bun 1.3.14     Node 24
-   250k         288 MB      275 MB
-   750k         412 MB      272 MB
-   1.5M        1058 MB      262 MB
-```
-
-Neither the store nor the collector was at fault: 1.5M rows straight into the same SQLite holds
-~110 MB, and the whole pipeline from a local file was flat at 226 MB with the identical sink. Only
-HTTP plus a slow sink grew, because nothing in Bun 1.3.14 let a consumer slow a response down.
-Holding a body for 3s without reading it cost 517 MB on Bun's `fetch` against 65 MB on Node's
-`node:http`; `undici` — pure JS over `node:net` — held flat on Node and ran away on Bun unchanged,
-so every client above Bun's stream compat inherited the fault. Consumption style made no
-difference (`for await`, `getReader()`, `pipeTo` within 4% of each other) and neither did the
-protocol (h2 and h3 have mandatory flow control and behaved the same).
-
-The cause: `Response.body` was a *default* stream, not a readable **byte** stream. A BYOB reader
-is the only shape where consumer demand reaches the producer, and asking for one threw
-([oven-sh/bun#6643](https://github.com/oven-sh/bun/issues/6643)). Nothing to patch either — the
-body is built below the JS boundary, with no high-water mark and no queuing-strategy hook.
-
-The decisive measurement was that porting the *reader* did not escape it — only porting the
-*runtime* did:
-
-```
-      feed   fetch on Bun   node:http on Bun   node:http on Node
-     50 MB       144.2 MB           227.4 MB            119.2 MB
-    100 MB       204.2 MB           394.9 MB            136.5 MB
-    200 MB       304.9 MB           703.6 MB            115.3 MB
-```
-
-The middle column is the one worth having, because it is where the claim could have been wrong: on
-Bun a `node:http` reader that pauses its socket is *twice as bad* as `fetch`, because the compat
-layer beneath it discards the pause. A `SourceReader` cannot fix a runtime that will not be slowed
-down, so the runtime changed.
-
-**And once it changed, the second adapter had no reason to exist.** `@gristmill/adapter-node` was
-185 lines over `node:http` that paused the `Readable` when `desiredSize` went non-positive, with
-hand-rolled redirects, a headers-only timeout, and gzip inflated on the far side of the pause. It
-was deleted, because on Node plain `fetch` already holds the line. `bench:memory` sweeps 50 / 100
-/ 200 MB; this run extended it to 800 MB and added a compressed feed, because a plateau is only
-worth believing if you push past where it should have broken:
+**And with that backpressure in place, the second adapter had no reason to exist.**
+`@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
+`desiredSize` went non-positive, with hand-rolled redirects, a headers-only timeout, and gzip
+inflated on the far side of the pause. It was deleted, because plain `fetch` already holds the
+line. `bench:memory` sweeps 50 / 100 / 200 MB; this run extended it to 800 MB and added a
+compressed feed, because a plateau is only worth believing if you push past where it should have
+broken:
 
 ```
     200 MB   144.4 MB
@@ -406,11 +379,6 @@ promises. Memory being a function of batch size rather than file size is, and `f
 185 lines of hand-rolled HTTP to save 25 MB is the trade this document argues against everywhere
 else. What was genuinely lost: reading bytes still compressed, which Node's `fetch` cannot express
 at all. If a feed ever needs its wire bytes, that adapter comes back — `git log` has it.
-
-For the record, since this is not an argument against Bun: **Bun 1.4.0-canary fixes it** — 18 MB
-idle, and 1.5M rows into SQLite goes 1058 → 216 MB, flat and faster than Node. It was unreleased
-when this was decided, and canary had its own regression (`Bun.serve` dropped `content-length` on
-HEAD, failing two `stat()` tests). Node was chosen for a mature HTTP stack and a released fix.
 
 **No test catches any of this.** The suite passed throughout, which is how the fault survived four
 phases: a test that reads as fast as it can never builds a read-ahead queue at all.
@@ -449,7 +417,7 @@ Zod v4             2.9M         21.61x
 ```
 
 **ArkType is ahead of TypeBox+Ajv, not 1.5x behind it** — the published ordering inverts, and it
-inverted the same way on JavaScriptCore, so this is not an engine artefact. Zod v4 trails
+inverted the same way on a second engine, so this is not an engine artefact. Zod v4 trails
 TypeBox+Ajv by ~2.2x rather than the reported ~20x.
 
 **The decision this forces: it doesn't matter.** On a 1M-row run, validation is a low single-digit
@@ -535,8 +503,8 @@ redelivery rate plus DLQ depth once a queue exists.
 
 In rough dependency order. Each is a phase, not a sprint.
 
-1. **Re-benchmark properly on V8.** The tables above are single runs taken to confirm the port
-   works, not careful measurements with repeats. The rankings held; the numbers deserve better.
+1. **Re-benchmark properly, with repeats.** The tables above are single runs taken to confirm the
+   pipeline works, not careful measurements. The rankings held; the numbers deserve better.
 2. **`SourceReader` S3 adapter.** Ranged reads plus checkpoint/resume. The port already takes a
    range; nothing persists a cursor yet.
 3. **`JobIngress` port and one queue adapter.** Heartbeat, retry, DLQ.

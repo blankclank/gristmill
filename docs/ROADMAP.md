@@ -153,8 +153,8 @@ providers are JSON. Genuinely small — split on `\n`, `JSON.parse`, reuse CSV's
 ### 10. Kafka adapter
 
 Only if fan-in or replay is actually required; a queue covers everything else. `kafkajs` by
-default — `confluent-kafka-javascript` is faster and pins the adapter to Node, which is a
-port-boundary decision, not a preference.
+default — `confluent-kafka-javascript` is faster, but wraps librdkafka natively and drags a
+prebuilt binary per platform in with it. Pay that only once throughput demands it.
 
 ### 11. SSE frontend
 
@@ -176,7 +176,7 @@ An `EventPublisher` subscriber, never wired into the pipeline.
   explicit option someone asks for, not a default.
 - **Delimiter auto-detect.** Pin `delimiter` per feed. Detection guesses wrong on one file and
   silently reshapes a catalogue.
-- **Re-benchmarking on V8 with repeats.** DESIGN.md lists it first; it changes no code and no
+- **Re-benchmarking with repeats.** DESIGN.md lists it first; it changes no code and no
   ranking held only by a hair. Do it when a number is load-bearing for a decision.
 
 ---
