@@ -18,7 +18,7 @@ asking for it yet.
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — no headers, no auth, HEAD assumed |
 | Fixture server + generator | done |
-| `@gristmill/adapter-file` | **empty husk** — a `node_modules/` dir and nothing else |
+| `@gristmill/adapter-file` | does not exist — the empty husk was deleted, feature 1 creates it |
 | Encoding, decompression, resume, S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
@@ -44,7 +44,7 @@ remaining failure is transport or decode.
 `open(range)` as `createReadStream(path, { start, end })`. Ranges come free, which makes this the
 cheapest place to build and test feature 5.
 
-- **Where:** `packages/adapter-file/src/file-source.ts` (+ the `package.json` the husk is missing).
+- **Where:** `packages/adapter-file/src/file-source.ts` — new package, `package.json` included.
 - **Why now:** every other feature wants a source that doesn't need a server. Bench and tests
   currently spin up HTTP to read bytes.
 - **Done when:** `example:csv` runs against a local path, and a ranged open returns exactly the
