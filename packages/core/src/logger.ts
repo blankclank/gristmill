@@ -1,5 +1,5 @@
-// Structured logger. Zero deps, no runtime imports — `console` and `process.env`
-// are globals in both Bun and Node, not `node:*` imports.
+// Structured logger. Zero deps and no `node:` import — `console` and
+// `process.env` are globals.
 
 export const LEVELS = ["trace", "debug", "info", "warn", "error", "silent"] as const;
 export type Level = (typeof LEVELS)[number];

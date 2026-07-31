@@ -18,12 +18,9 @@ const ROWS = 1_000_000;
 const BAD = 0.001;
 const BATCH_SIZE = 1000;
 /**
- * Feed rate cap, bytes/sec, for pretending the fixture is on the far end of a
- * network. It used to be load-bearing: on the old XML parser full speed cost
- * 1018 MB of peak RSS against 209 MB throttled, because the parser allocated
- * faster than JavaScriptCore returned the pages. It no longer buys anything —
- * this run, 1M rows, is 205 MB at 175k rows/s uncapped against 172 MB at 79k
- * rows/s at 40 MB/s — so the default is off and the knob is just a knob.
+ * Feed rate cap, bytes/sec, for pretending the fixture is across a network. It
+ * was load-bearing on the old XML parser, whose allocation rate outran the
+ * collector; the hand-written one made it just a knob, so the default is off.
  */
 const BPS: number | undefined = undefined;
 
@@ -36,9 +33,8 @@ const feed =
   `updatedAt,img:additionalImage[3],shipping.country:countryCode,shipping.price:priceIso` +
   (BPS === undefined ? "" : `&bps=${BPS}`);
 
-// XML rows are nested and every value is optional by construction, so narrowing
-// is the caller's job — that is what makes XmlNode lossless rather than
-// convenient. A wrong guess becomes undefined and the schema rejects the row.
+// Every XmlNode value is optional by construction, so narrowing is the caller's
+// job. A wrong guess becomes undefined and the schema rejects the row.
 const text = (v: XmlNode[string] | undefined): string | undefined =>
   typeof v === "string" ? v : undefined;
 const list = (v: XmlNode[string] | undefined): string[] =>

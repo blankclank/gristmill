@@ -1,11 +1,8 @@
-// "Ikke på lager" -> "out_of_stock". Availability is the field feeds disagree
-// about most: the same column arrives as a word, a yes/no, a boolean, or a
-// quantity, in whatever language the merchant sells in.
+// "Ikke på lager" -> "out_of_stock". The same column arrives as a word, a
+// yes/no, a boolean or a quantity, in whatever language the merchant sells in.
 //
-// The result is a literal union rather than a boolean because "preorder" and
-// "backorder" are neither in stock nor out of it, and because a feed that never
-// sent the column is not the same as one that said no — that is "unknown", and
-// only the caller's schema decides whether unknown is acceptable.
+// A union, not a boolean: "preorder" and "backorder" are neither, and a column
+// the feed never sent is "unknown" rather than a no.
 
 import { coerceInt } from "./number.ts";
 

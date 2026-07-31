@@ -6,9 +6,8 @@ import { exponentOf, symbolOf } from "@gristmill/coerce";
 export type Row = Record<string, string>;
 
 /**
- * Derived once per row, before any field is generated. Correlated kinds read
- * from it, which is what makes `currency` agree with `countryCode` and every
- * price render with the right symbol and separators.
+ * Derived once per row. Correlated kinds read from it, which is what makes
+ * `currency` agree with `countryCode` and prices carry the right symbol.
  */
 export type RowCtx = {
   index: number;
@@ -34,9 +33,8 @@ export type RowCtx = {
 type Locale = Omit<RowCtx, "index" | "brand" | "adjective" | "noun" | "symbol" | "decimals">;
 
 /**
- * Country -> how that country writes money. `symbol` and `decimals` are not
- * here: those are facts about the currency, and they come from @gristmill/coerce
- * so the generator and the coercer can't drift apart.
+ * Country -> how it writes money. `symbol` and `decimals` come from
+ * @gristmill/coerce instead, so generator and coercer can't drift apart.
  */
 const LOCALES: Locale[] = [
   { country: "PL", country3: "POL", countryName: "Poland", currency: "PLN", symbolAfter: true, decimalSep: ",", groupSep: " ", locale: "pl-PL", language: "pl", vatRate: 0.23 },
@@ -108,10 +106,8 @@ type KindDef = { gen: Gen; bad: () => string };
 const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
 
 /**
- * Minor units -> a formatted amount. Grouping and decimal separators are the
- * caller's choice, not the row's, because half these kinds exist precisely to
- * emit a shape the row's locale would never produce.
- *
+ * Minor units -> a formatted amount. Separators are the caller's choice, not
+ * the row's: half these kinds exist to emit a shape the locale never would.
  * `decimals: 0` currencies (JPY) drop the fractional part entirely.
  */
 function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string): string {
@@ -123,10 +119,7 @@ function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string
 /** As this row's country would write it. */
 const asLocale = (ctx: RowCtx, minor: number) => render(ctx, minor, ctx.groupSep, ctx.decimalSep);
 
-/**
- * One amount, many renderings. Declared outside KINDS so `priceMessy` can pick
- * among them without KINDS referencing itself mid-definition.
- */
+/** Outside KINDS so `priceMessy` can pick among them without a self-reference. */
 const PRICE = {
   dot: ({ ctx, rand }) => render(ctx, amount(rand), "", "."),
   comma: ({ ctx, rand }) => render(ctx, amount(rand), "", ","),
@@ -197,16 +190,12 @@ export const KINDS = {
   availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: () => "maybe" },
   /** yes/no/ja/nej/1/0 — how half the networks express the same field. */
   availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: () => "maybe" },
-  /**
-   * A different spelling, language and casing every row, plus bare quantities.
-   * The torture case for coerceStock, the way priceMessy is for coerceMoney.
-   */
+  /** A different spelling, language and casing every row, plus bare quantities. */
   availabilityMessy: {
     gen: ({ rand }) => {
       const r = rand();
       if (r >= 0.2) return pick(rand, AVAILABILITY_WORDS);
-      // A quantity, grouped half the time: a merchant with 1 234 units in stock
-      // is the case a coercer reading bare digits only gets wrong.
+      // Grouped half the time: "1 234 units" is what a digits-only coercer misses.
       const qty = String(Math.floor(rand() * 5000));
       return r < 0.1 ? qty : qty.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
     },

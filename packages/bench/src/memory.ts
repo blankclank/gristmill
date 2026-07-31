@@ -1,42 +1,16 @@
 #!/usr/bin/env node
-// Does a parser's footprint depend on how long the feed is?
-//
-// The claim the whole project rests on is that it does not: a 40 GB feed costs
-// the same as a 40 MB one, because nothing accumulates. This is the check that
-// fails if that stops being true.
+// Does a parser's footprint depend on feed length? It must not — the check that
+// fails if the project's central claim stops being true.
 //
 //   pnpm bench:memory     # needs --expose-gc, which the script passes
 //
-// It does not: every column is flat across a 6x feed length. Nothing is ever
-// retained — a full collection at the end of every run leaves ~1 MB alive, and
-// the bytes fetch has produced but the parser has not pulled never pass 0.5 MB,
-// so backpressure is doing its job.
+// Read both speed columns together. Peak RSS is committed pages, not the live
+// heap, so a parser churning garbage climbs with feed length while the heap
+// stays flat — and throttling hides it. DESIGN.md has the case that caught.
 //
-// The sweep runs at two speeds because the unthrottled column is the sensitive
-// one, and it is what caught the last regression. Peak RSS is not the live heap
-// — freed memory goes back to the allocator, which returns pages to the OS
-// lazily, so a parser that churns garbage fast enough shows up here as committed
-// pages climbing with feed length while the heap itself stays a few tens of MB.
-// That is exactly what the XML column did on saxes: 222, 373, 568 MB for the
-// three sizes, against a ~1 MB retained figure that looked perfectly healthy.
-// Throttling below the rate at which the scavenger keeps up hid it. Read the two
-// columns together or a leak-shaped allocation pattern reads clean. (Those
-// figures were taken on JavaScriptCore; the shape of the trap is not specific
-// to it, but the numbers have not been re-taken on V8.)
-//
-// Three things this deliberately does not do, all because they measure the
-// harness rather than the parser:
-//
-//   - generate the feed in this process. It competes for the same event loop,
-//     which quietly throttles the pipeline and makes every number look flat for
-//     the wrong reason.
-//   - buffer the feed first. At 1M XML rows the input array is 488 MB, larger
-//     than everything else in the process combined.
-//   - collect the rows. That measures an array.
-//
-// Every size runs in a fresh child process: peak RSS never comes back down, so
-// two runs in one process measure the first plus the second, which is how a
-// monotonic series can look like growth when it is only accumulation.
+// Fresh child process per size (peak RSS never comes back down), feed generated
+// elsewhere, rows never buffered or collected — each of those measures the
+// harness instead of the parser.
 
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -180,16 +154,8 @@ if (childFormat) {
     }
   }
 
-  // The tables above drain as fast as the parser goes, so their read-ahead queue
-  // is always empty and every column reads clean — the fault this catches went
-  // unseen for four phases because of it. This is one `SourceReader` against a
-  // consumer held under wire speed: no parser, no sink.
-  //
-  // Nothing here bounds memory on purpose. `httpSource` hands `res.body` over as
-  // fetch produced it, so this column is undici's receive queue, measured. Flat
-  // is the whole assertion — if it starts tracking feed length, the runtime
-  // stopped bounding reads and the project's one guarantee is gone. That is
-  // exactly what Bun did, and why this table exists. See DESIGN.md.
+  // One SourceReader, consumer held under wire speed — measures undici's receive
+  // queue. The tables above read at full speed and never build one at all.
   const readAhead = async (bytes: number) => {
     const script = fileURLToPath(new URL("readahead.ts", import.meta.url));
     const out = await output([script, `${origin}/feed?bytes=${bytes}`]);

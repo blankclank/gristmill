@@ -3,17 +3,15 @@ export type Row = Record<string, string>;
 export type CsvOptions = {
   delimiter?: string;
   /**
-   * Called per row that could not be parsed: end of input inside an
-   * unterminated quote, or a row that ran past `maxRowChars`. A row with the
-   * wrong number of fields is a data defect, not a parse failure: it is
-   * emitted, padded or truncated to the header, and left for the schema.
+   * Called per unparseable row: input ending inside a quote, or a row past
+   * `maxRowChars`. A wrong field count is a data defect, not a parse failure —
+   * padded or truncated to the header and left for the schema.
    */
   onSkip?: (raw: string | undefined) => void;
   /**
-   * Give up on a row this long and resync at the next newline. One stray quote
-   * otherwise makes the rest of the file a single field, and the whole point of
-   * this pipeline is that a 40 GB feed costs the same memory as a 40 MB one.
-   * Must exceed the largest row the feed can legitimately contain. Default 1 MB.
+   * Give up on a row this long and resync at the next newline — one stray quote
+   * otherwise makes the rest of the file a single field. Must exceed the
+   * largest row the feed can legitimately contain. Default 1 MB.
    */
   maxRowChars?: number;
 };
@@ -23,35 +21,17 @@ const CR = 13;
 const LF = 10;
 
 /**
- * Web stream of bytes -> rows, in memory bounded by one row — `maxRowChars` is
- * what keeps that true when the input says otherwise.
- *
- * Hand-written after packages/bench/src/parsers.ts measured the streaming
- * alternatives on JavaScriptCore with 64 KB chunks:
- *
- *   uDSV        2,132k rows/s   570 MB/s
- *   this        1,137k rows/s   304 MB/s
- *   csv-parse     144k rows/s    38 MB/s
- *
- * csv-parse, which this replaces, is 7.9x slower than the code below — the
- * published benchmarks that rate it competitive are all V8. uDSV is faster
- * still and was rejected on correctness: given a header of three columns and a
- * short row, it merges that row with the next one rather than padding it
- * (`1,ok` + `2,ok,9.99` came back as a single record with `title: "ok\n2"`).
- * Ragged rows are routine in affiliate feeds, and silently fusing two products
- * into one is worse than any throughput number is good.
- *
- * The speed is all in the scanning strategy: find the next delimiter or newline
- * and slice between them, and only walk character by character inside a quoted
- * field, which most fields are not.
+ * Web stream of bytes -> rows, bounded by one row — `maxRowChars` keeps that
+ * true when the input says otherwise. Hand-written after `pnpm bench:parsers`;
+ * DESIGN.md has the comparison, including why uDSV lost on ragged rows.
  */
 export function csvRows(
   bytes: ReadableStream<Uint8Array>,
   opts: CsvOptions = {},
 ): ReadableStream<Row> {
   const delim = opts.delimiter ?? ",";
-  // Rejected rather than truncated to its first character: a two-character
-  // delimiter would otherwise parse the whole file wrong and say nothing.
+  // Rejected, not truncated: a two-character delimiter would parse the whole
+  // file wrong and say nothing.
   if (delim.length !== 1) throw new Error(`delimiter must be one character, got: ${delim}`);
   const delimiter = delim.charCodeAt(0);
   const maxRowChars = opts.maxRowChars ?? 1_000_000;
@@ -87,9 +67,9 @@ export function csvRows(
   };
 
   /**
-   * Consume whole fields out of `buf`. Returns where the unconsumed tail starts:
-   * a field is never completed until its terminator has been seen, so a value
-   * split across two chunks is held rather than emitted short.
+   * Consume whole fields out of `buf`, returning where the unconsumed tail
+   * starts. A field isn't complete until its terminator arrives, so a value
+   * split across chunks is held rather than emitted short.
    */
   const drain = (final: boolean): number => {
     let pos = 0;
@@ -105,8 +85,8 @@ export function csvRows(
       if (expectTerminator) {
         if (pos >= buf.length) return pos;
         const c = buf.charCodeAt(pos);
-        // A trailing CR is ambiguous too: CRLF is one terminator, a lone CR is
-        // also one, and splitting them would emit an extra empty row.
+        // CRLF and a lone CR are each one terminator; splitting them at a chunk
+        // boundary would emit an extra empty row.
         if (c === CR && pos + 1 >= buf.length && !final) return pos;
         expectTerminator = false;
         if (c === delimiter) {
@@ -116,8 +96,8 @@ export function csvRows(
           if (buf.charCodeAt(pos) === LF) pos++;
           emit();
         } else {
-          // Junk between a closing quote and its terminator. Real feeds do this
-          // (`"a" ,b`); dropping it beats failing the row.
+          // Junk between a closing quote and its terminator (`"a" ,b`). Real
+          // feeds do this; dropping it beats failing the row.
           pos++;
           expectTerminator = true;
         }
@@ -188,9 +168,7 @@ export function csvRows(
         }
         buf = buf.slice(drain(false));
 
-        // What is left is one partial row. If it has outgrown the limit, no
-        // amount of further input will make it parse — an unterminated quote
-        // swallows the rest of the file otherwise.
+        // One partial row is left. Past the limit, no further input parses it.
         if (buf.length > maxRowChars) {
           opts.onSkip?.(buf.slice(0, 200));
           fields = [];

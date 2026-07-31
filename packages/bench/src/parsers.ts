@@ -1,17 +1,10 @@
 #!/usr/bin/env node
-// Which CSV and XML parser, and is writing our own worth it?
+// Which CSV and XML parser, and is writing our own worth it? Published numbers
+// measure "parse this string"; the pipeline has 64 KB chunks and a flat-memory
+// promise, so that is what this measures. DESIGN.md has the results.
 //
-// The published numbers all measure "parse this string", which the pipeline
-// never has — it has 64 KB chunks and a promise that memory stays flat on a
-// 40 GB file. That is what this measures instead.
-//
-// The rankings held when re-run on V8 after the move off Bun, but as single
-// runs rather than a careful re-benchmark. DESIGN.md has the numbers.
-//
-// Only streaming parsers are here. PapaParse and csv-simple-parser are the fast
-// ones people reach for and both need the whole document in memory, which fails
-// the hard constraint before throughput is worth measuring — a number for them
-// would only invite someone to trade the constraint away.
+// Streaming parsers only. PapaParse and csv-simple-parser need the whole
+// document in memory, which fails the hard constraint before throughput matters.
 //
 //   pnpm bench:parsers
 

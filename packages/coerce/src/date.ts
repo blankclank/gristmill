@@ -3,11 +3,10 @@
 // Returns epoch milliseconds rather than a Date: one number per row instead of
 // one object, and it sorts and compares without unwrapping. Never throws.
 //
-// `Date.parse` alone is not enough on two counts. It is implementation-defined
-// for anything that isn't ISO 8601 — "March 5 2024" parses on JavaScriptCore and
-// may not elsewhere — so the input is gated to ISO shapes first. And a timestamp
-// with no zone ("2024-01-15T10:00:00") is read as *local* time, which makes the
-// same feed import differently depending on where the importer runs.
+// `Date.parse` alone is not enough on two counts: it is implementation-defined
+// for anything that isn't ISO 8601, so input is gated to ISO shapes first, and
+// a timestamp with no zone is read as *local* time — which would import the
+// same feed differently depending on where the importer runs.
 
 /** ISO 8601 date, optionally with a time and optionally with a zone. */
 const ISO =

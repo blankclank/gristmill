@@ -3,12 +3,8 @@
 //
 // DESIGN.md picks Standard Schema as the port and leaves the implementation
 // open, because the published numbers (TypeBox+Ajv and ArkType ~20x over
-// interpreted Zod) never reproduced here — these validators get their speed from
-// runtime codegen, and how much that buys depends on the engine running it.
-//
-// The figures in DESIGN.md were taken on JavaScriptCore, under Bun. On V8 the
-// gaps widen but the order does not change: Zod v4 stays ~2.2x behind
-// TypeBox+Ajv rather than the published ~20x, and ArkType stays ahead of both.
+// interpreted Zod) never reproduced here: these validators get their speed from
+// runtime codegen, and how much that buys depends on the engine.
 //
 //   pnpm bench:validators
 

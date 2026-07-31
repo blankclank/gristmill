@@ -31,10 +31,9 @@ export type MetricsOptions = {
 };
 
 export function createMetrics(opts: MetricsOptions = {}) {
-  // performance.now(), not Date.now(): whole-integer milliseconds round every
-  // sub-ms batch down to zero, and a thousand zeroes still sum to zero. It is a
-  // global in Bun and Node, so the file stays import-free. Everything measured
-  // here is a duration, so a monotonic origin costs nothing.
+  // performance.now(), not Date.now(): whole milliseconds round every sub-ms
+  // batch to zero, and a thousand zeroes still sum to zero. A global, so this
+  // file stays import-free.
   const now = opts.now ?? (() => performance.now());
   const progressEvery = opts.progressEveryMs ?? 1000;
   const log = opts.logger;

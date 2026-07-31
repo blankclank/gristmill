@@ -7,10 +7,9 @@ import {
 } from "@gristmill/core";
 
 /**
- * SourceReader over plain HTTP. Works against servers that support Range and
- * servers that don't — `stat().acceptsRanges` says which, and `open()` with a
- * range throws RangeUnsupported rather than silently handing back the whole
- * body from offset zero. That silent case is the one that duplicates rows.
+ * SourceReader over plain HTTP. `open()` with a range throws RangeUnsupported
+ * rather than silently returning the whole body from offset zero — that silent
+ * case is the one that duplicates rows.
  *
  * Nothing here bounds memory: undici's receive queue does, which is why the
  * node:http adapter that paused its socket was deleted. DESIGN.md.
@@ -51,10 +50,8 @@ export function httpSource(): SourceReader {
         throw new RangeUnsupported(ref.uri);
       }
       if (!res.ok) throw new Error(`GET ${ref.uri} -> ${res.status}`);
-      // Handed over as fetch produced it. `fetch` coalesces — a read can answer
-      // with megabytes regardless of how the server wrote them — and capping
-      // that is core's job, not this adapter's: every source has the same
-      // problem and the budget belongs next to batchSize. See `chunkBytes`.
+      // Handed over as fetch produced it: capping the read is core's job, since
+      // every source has the problem. See `chunkBytes`.
       if (!res.body) throw new Error(`GET ${ref.uri} -> no body`);
       return res.body;
     },

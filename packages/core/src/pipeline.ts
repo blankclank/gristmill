@@ -21,22 +21,16 @@ type Common<Raw> = {
   /**
    * Cap on the bytes handed to `parse` per read. Default 64 KiB.
    *
-   * A source is free to answer a read with whatever it has: `fetch` coalesces,
-   * and against a fast server it returns megabytes however the server wrote
-   * them. Nothing overflows, but every stage downstream sizes its working set
-   * to one chunk — a parser decodes it into a string twice its width — so the
-   * chunk, not the batch, is what a read costs.
+   * A source answers with whatever it has — `fetch` coalesces into megabytes —
+   * and every stage downstream sizes its working set to one chunk. Capping
+   * makes that number ours rather than the server's. Splitting is free: the
+   * slices are views on the source's buffer.
    *
-   * The effect is modest and the default is not a cliff. 500k XML rows, one
-   * process per size, changing nothing else: 16 KiB -> 144 MB, 64 KiB -> 154 MB,
-   * 512 KiB -> 170 MB, 4.6 MB -> 170 MB and 12% slower. What it really buys is
-   * that the number is ours rather than the server's — a source answering with
-   * 50 MB writes cannot decide this process's working set.
+   * Modest, and the default is not a cliff. 500k XML rows, one process per
+   * size: 16 KiB -> 144 MB, 64 KiB -> 154 MB, 512 KiB -> 170 MB, 4.6 MB ->
+   * 170 MB and 12% slower.
    *
-   * Splitting costs nothing: the slices are views on the source's buffer.
-   *
-   * Must be at least one byte. Zero would hand `parse` an empty slice without
-   * ever advancing, which is a hang rather than a slow run.
+   * Must be at least 1: zero hands `parse` an empty slice forever, a hang.
    */
   chunkBytes?: number;
   logger?: Logger;
@@ -57,10 +51,7 @@ export type ValidatedOptions<Raw, Out> = Common<Raw> & {
    * Also the faster placement — DESIGN.md, `pnpm bench:coerce`.
    */
   normalize?: (raw: Raw) => unknown;
-  /**
-   * Any Standard Schema — Zod, Valibot, ArkType, TypeBox+Ajv, or 20 lines of
-   * your own. The pipeline depends on the spec, never on a validator.
-   */
+  /** Any Standard Schema. The pipeline depends on the spec, never a validator. */
   schema: StandardSchemaV1<unknown, Out>;
   sink: (batch: Out[], ctx: Ctx) => void | Promise<void>;
   /** Issues kept for inspection. Counts are always complete. Default 500. */
@@ -70,9 +61,8 @@ export type ValidatedOptions<Raw, Out> = Common<Raw> & {
 /** No schema, so the sink gets rows exactly as the parser produced them. */
 export type RawOptions<Raw> = Common<Raw> & {
   /**
-   * No schema, so no normalize: its output would have no type to become, and
-   * the sink would still be told it had raw rows. Transform inside `parse`
-   * instead, where the stream's element type follows along.
+   * No schema, so no normalize: its output would have no type to become.
+   * Transform inside `parse`, where the element type follows along.
    */
   normalize?: never;
   schema?: never;
@@ -83,9 +73,7 @@ export type RawOptions<Raw> = Common<Raw> & {
 export type PipelineOptions<Raw, Out> = ValidatedOptions<Raw, Out> | RawOptions<Raw>;
 
 /**
- * source -> parse -> batch -> sink, with the instrumentation built in. Callers
- * supply the three moving parts and get logs and metrics without wiring them,
- * because a stage nobody remembered to time is a stage nobody can profile.
+ * source -> parse -> batch -> sink, with the instrumentation built in.
  *
  * ponytail: batches on row count only. DESIGN.md's "N rows or M ms" matters for
  * trickling sources; a file always has the next row ready. Add the timer when a
@@ -132,14 +120,10 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   let pullStartedAt: number | null = null;
 
   /**
-   * Charge the outstanding read up to `until`, counting only the part that fell
-   * inside the current window.
-   *
-   * The clamp is the whole point. A read stays in flight across a flush, so
-   * charging it end to end would bill normalize, validate and sink to `fetch` —
-   * and since parse is the remainder, parse would absorb the error twice.
-   * Measured on a probe with 200ms of parsing and 150ms of flush work: fetch
-   * 138ms / parse 81ms unclamped, against a truth of ~13ms and 200ms.
+   * Charge the outstanding read up to `until`, only the part inside the current
+   * window. The clamp is the point: a read stays in flight across a flush, so
+   * charging it end to end bills the flush to `fetch` — and parse, being the
+   * remainder, absorbs the error twice.
    */
   const chargeFetch = (until: number) => {
     if (pullStartedAt === null) return;
@@ -148,9 +132,8 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     pullStartedAt = until;
   };
 
-  // A pull source rather than a pipeThrough, so the await below is the real
-  // answer to "we asked for bytes, how long until they arrived". `pull` is not
-  // called while the consumer is busy or full, so backpressure stays out of it.
+  // A pull source rather than a pipeThrough: `pull` isn't called while the
+  // consumer is busy, so the await below times arrival and not backpressure.
   const source_ = body.getReader();
   /** The part of the last read not handed downstream yet. See `chunkBytes`. */
   let carry: Uint8Array | null = null;
@@ -198,10 +181,8 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   const flush = async () => {
     const read = closeReadWindow();
 
-    // Normalize and validate are separate timed phases because "where did the
-    // run go" is the question the report exists to answer, and coercion and
-    // validation fail that question differently. Timed by hand rather than with
-    // metrics.phase so this batch's own numbers can reach the debug line.
+    // Separate phases: "coercion is slow" and "validation is slow" have
+    // different fixes. Timed by hand so this batch's numbers reach the debug line.
     let inputs: unknown[] = batch;
     let normalizeMs = 0;
     if (normalize) {
@@ -234,8 +215,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     metrics.observe(batch.length, bytes - lastBytes);
     rowsSeen += batch.length;
     lastBytes = bytes;
-    // The same breakdown the report ends with, per batch: a run whose average
-    // looks fine can still be one slow batch in ten, and the average hides it.
+    // Per batch, because a fine-looking average can be one slow batch in ten.
     if (log.enabled("debug")) {
       log.debug("batch", {
         rows: batch.length,

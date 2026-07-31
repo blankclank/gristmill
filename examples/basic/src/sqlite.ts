@@ -9,11 +9,9 @@
 // already matches, so the upsert's WHERE clause rejects it. That number at the
 // end is the whole idempotency claim.
 //
-// A slow sink is the case that used to break bounded memory: on Bun < 1.4 peak
-// RSS ran to 288/412/1058 MB across 250k/750k/1.5M rows, against 182/205/187 MB
-// with a counting sink, because the HTTP response body filled whether or not
-// anyone read it. That is the fault this repo moved to Node to escape — see
-// DESIGN.md. Watch RSS while this runs; it should not track ROWS.
+// A slow sink is the case that used to break bounded memory, when the response
+// body filled whether or not anyone read it — DESIGN.md. Watch RSS while this
+// runs; it should not track ROWS.
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";

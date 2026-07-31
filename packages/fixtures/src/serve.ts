@@ -11,13 +11,9 @@ export type Fixture = {
 };
 
 /**
- * Runs a `Request -> Response` handler on `node:http`.
- *
- * The fixture handler is already written against web types, so this is the only
- * runtime-specific part of the server and the only thing that had to change when
- * `Bun.serve` went away. Body backpressure is the point: `Readable.fromWeb` pulls
- * the web stream on demand, so a throttled feed throttles the generator rather
- * than buffering ahead of the client.
+ * Runs a `Request -> Response` handler on `node:http`. Body backpressure is the
+ * point: `Readable.fromWeb` pulls the web stream on demand, so a throttled feed
+ * throttles the generator rather than buffering ahead of the client.
  *
  * ponytail: no request body. The fixture answers GET and HEAD; add one when
  * something needs to POST.

@@ -1,12 +1,9 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 
 /**
- * What a run learned about the rows it rejected.
- *
- * `sample` is capped. A feed where every row fails must not OOM the process
- * reporting on it, and nobody reads the 40-millionth message anyway. `byPath`
- * is the part that actually tells you what broke, and it stays bounded because
- * paths come from the schema.
+ * What a run learned about the rows it rejected. `sample` is capped so a feed
+ * where every row fails can't OOM the process reporting on it; `byPath` is
+ * bounded already, since paths come from the schema.
  */
 export type IssueSummary = {
   /** Rows that failed. One row can raise several issues. */
@@ -21,16 +18,11 @@ const pathOf = (issue: StandardSchemaV1.Issue): string =>
   issue.path?.map((p) => String(typeof p === "object" ? p.key : p)).join(".") ?? "";
 
 /**
- * Validate a batch, splitting it into rows that passed and a bounded record of
- * what didn't.
+ * Validate a batch into rows that passed and a bounded record of what didn't.
  *
- * Never throws on a bad row: exception construction captures a stack trace and
- * costs orders of magnitude more than returning a result, and a bad feed is all
- * bad rows.
- *
- * Sync validators are not awaited. The spec permits returning a promise, but the
- * compiled validators worth using are synchronous, and `await` on a plain value
- * still costs a microtask per row.
+ * Never throws on a bad row: exception construction captures a stack trace, and
+ * a bad feed is all bad rows. Sync validators are not awaited either — `await`
+ * on a plain value still costs a microtask per row.
  */
 export async function validateBatch<Out>(
   schema: StandardSchemaV1<unknown, Out>,

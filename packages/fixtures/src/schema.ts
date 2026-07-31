@@ -21,10 +21,8 @@ const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 export const isName = (s: string): boolean => NAME_RE.test(s);
 
 /**
- * Path segments that are not safe as object keys. `nest` walks a dotted name by
- * indexing into a plain object, and `at["__proto__"]` is the prototype rather
- * than a key — so `?fields=__proto__.x:id` would write onto Object.prototype
- * and quietly corrupt every row generated afterwards.
+ * `nest` walks a dotted name by indexing a plain object, so `?fields=__proto__.x:id`
+ * would write onto Object.prototype and corrupt every row after it.
  */
 const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -86,11 +84,9 @@ export function parseFields(spec: string): Schema {
   const dupes = names.filter((n, i, all) => all.indexOf(n) !== i);
   if (dupes.length) throw new Error(`duplicate field name: ${dupes[0]}`);
 
-  // `shipping` and `shipping.price` are distinct columns, so the check above
-  // lets them through — and then one of them silently disappears from every
-  // nesting format, because `nest` cannot make `shipping` a string and an
-  // object at once. Which one is lost depends on the order they were listed in,
-  // and CSV keeps both, so the two renderings of the same feed disagree.
+  // `shipping` and `shipping.price` pass the check above, then one vanishes
+  // from every nesting format — `nest` cannot make `shipping` a string and an
+  // object at once, while CSV keeps both. The two renderings would disagree.
   const paths = new Set(fields.map((f) => f.name));
   for (const f of fields) {
     const path = f.name.split(".");
@@ -111,11 +107,8 @@ export const columnsOf = (schema: Schema): string[] =>
 export type Nested = { [key: string]: string | string[] | Nested };
 
 /**
- * Flat row -> the shape a nesting format wants. `shipping.price` becomes a
- * `shipping` object, and a counted field becomes an array.
- *
- * Driven off the schema rather than off the row's keys, so a dot inside a value
- * can never be mistaken for structure.
+ * Flat row -> the shape a nesting format wants. Driven off the schema, not the
+ * row's keys, so a dot inside a value is never mistaken for structure.
  */
 export function nest(schema: Schema, row: Row): Nested {
   const out: Nested = {};
@@ -140,10 +133,7 @@ export const PRESETS = {
   /** The original 13 columns. Still the default so existing feeds keep working. */
   legacy:
     "id,sku,title,description,brand,category,price:priceLocale,currency,stock,ean,url:link,image:imageLink,updatedAt",
-  /**
-   * Google Merchant Center's core set, including the two shapes a flat feed
-   * can't express: a nested `shipping` group and a repeated image link.
-   */
+  /** GMC's core set: the two shapes a flat feed can't express, nested and repeated. */
   gmc:
     "id,title,description,link,image_link:imageLink,additional_image_link:additionalImage[3]," +
     "availability,price:priceIso,brand,gtin,mpn,condition,item_group_id:itemGroupId," +

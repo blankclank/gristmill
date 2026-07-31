@@ -1,4 +1,4 @@
-// Interfaces only. No runtime imports, no Bun, no node:*.
+// Interfaces only. No imports, and no `node:` anything.
 
 export type SourceRef = {
   kind: "s3" | "file" | "http";
