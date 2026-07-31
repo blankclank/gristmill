@@ -9,18 +9,22 @@ import type { SourceReader } from "./ports.ts";
 // core has no adapters and no fixtures — an in-memory source keeps it that way.
 const memorySource = (text: string, chunkSize = 64): SourceReader => {
   const bytes = new TextEncoder().encode(text);
+  const stat = { size: bytes.byteLength, etag: 'W/"mem"', acceptsRanges: true };
   return {
     async stat() {
-      return { size: bytes.byteLength, etag: 'W/"mem"', acceptsRanges: true };
+      return stat;
     },
     async open() {
       let at = 0;
-      return new ReadableStream<Uint8Array>({
-        pull(c) {
-          if (at >= bytes.byteLength) return c.close();
-          c.enqueue(bytes.subarray(at, (at += chunkSize)));
-        },
-      });
+      return {
+        stat,
+        stream: new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (at >= bytes.byteLength) return c.close();
+            c.enqueue(bytes.subarray(at, (at += chunkSize)));
+          },
+        }),
+      };
     },
   };
 };
@@ -48,7 +52,7 @@ const lines = (bytes: ReadableStream<Uint8Array>): ReadableStream<string> => {
 };
 
 const rowsText = (n: number) => Array.from({ length: n }, (_, i) => `row-${i}`).join("\n");
-const ref = { kind: "file", uri: "mem://feed" } as const;
+const ref = { uri: "mem://feed" } as const;
 
 /** Spin, don't sleep: the timing tests need work the event loop can't yield out of. */
 const burn = (ms: number) => {
@@ -125,18 +129,32 @@ test("a failing sink surfaces instead of being swallowed", async () => {
   );
 });
 
-test("stat's etag is pinned onto the read", async () => {
+test("the caller's etag is pinned onto the read, and nothing else is asked", async () => {
+  // A checkpoint's etag is the one worth pinning. Statting first to pin the
+  // answer onto a read issued microseconds later bought a round trip and no
+  // safety, so `run` does not: one open, and the stat rides back with it.
   let opened: string | undefined;
+  let statted = 0;
   const src = memorySource(rowsText(10));
   const spy: SourceReader = {
-    stat: src.stat,
+    stat: (r) => {
+      statted++;
+      return src.stat(r);
+    },
     open: (r) => {
       opened = r.etag;
       return src.open(r);
     },
   };
-  await run({ source: spy, ref, parse: lines, quiet: true, sink: () => {} });
-  assert.equal(opened, 'W/"mem"');
+  await run({
+    source: spy,
+    ref: { uri: "mem://feed", etag: 'W/"from-checkpoint"' },
+    parse: lines,
+    quiet: true,
+    sink: () => {},
+  });
+  assert.equal(opened, 'W/"from-checkpoint"');
+  assert.equal(statted, 0);
 });
 
 // --- normalize + schema ------------------------------------------------------
@@ -316,13 +334,16 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
     },
     async open() {
       let at = 0;
-      return new ReadableStream<Uint8Array>({
-        async pull(c) {
-          if (at >= bytes.byteLength) return c.close();
-          await sleep(20);
-          c.enqueue(bytes.subarray(at, (at += 4096)));
-        },
-      });
+      return {
+        stat: { size: bytes.byteLength, acceptsRanges: false },
+        stream: new ReadableStream<Uint8Array>({
+          async pull(c) {
+            if (at >= bytes.byteLength) return c.close();
+            await sleep(20);
+            c.enqueue(bytes.subarray(at, (at += 4096)));
+          },
+        }),
+      };
     },
   };
 
@@ -356,16 +377,19 @@ test("time spent in the flush is not charged to fetch", async () => {
     },
     async open() {
       let at = 0;
-      return new ReadableStream<Uint8Array>({
-        async pull(c) {
-          // A zero timer, not Promise.resolve(): a microtask resolves at the
-          // next await and is never in flight during the flush, while a real
-          // socket read resolves on IO and is.
-          await sleep(0);
-          if (at >= bytes.byteLength) return c.close();
-          c.enqueue(bytes.subarray(at, (at += 4096)));
-        },
-      });
+      return {
+        stat: { size: bytes.byteLength, acceptsRanges: false },
+        stream: new ReadableStream<Uint8Array>({
+          async pull(c) {
+            // A zero timer, not Promise.resolve(): a microtask resolves at the
+            // next await and is never in flight during the flush, while a real
+            // socket read resolves on IO and is.
+            await sleep(0);
+            if (at >= bytes.byteLength) return c.close();
+            c.enqueue(bytes.subarray(at, (at += 4096)));
+          },
+        }),
+      };
     },
   };
 

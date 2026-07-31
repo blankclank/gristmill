@@ -97,16 +97,16 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   const ctx: Ctx = { count: (name, n) => metrics.count(name, n), log };
   const issues = emptyIssues();
 
-  const stat = await phase("stat", () => source.stat(ref));
+  // One round trip: the response headers describe the object we are already
+  // reading. A `stat()` first would cost an extra HEAD to learn the same thing,
+  // and pinning its etag onto a GET issued microseconds later guards nothing —
+  // the pin that matters is `ref.etag` from a checkpoint, and open takes it.
+  const { stream: body, stat } = await phase("open", () => source.open(ref));
   log.info("source", {
     sizeMb: stat.size === undefined ? "unknown" : +(stat.size / 1e6).toFixed(1),
     resumable: stat.acceptsRanges,
     etag: stat.etag,
   });
-
-  // Pin the version we statted: a feed replaced mid-read should fail loudly,
-  // not blend two files into one import.
-  const body = await phase("open", () => source.open({ ...ref, etag: ref.etag ?? stat.etag }));
 
   let bytes = 0;
   let lastBytes = 0;

@@ -11,29 +11,68 @@ after(() => server.close());
 const uri = (qs: string) => `${server.origin}/feed?${qs}`;
 const src = httpSource();
 
-const drain = async (s: ReadableStream<Uint8Array>) =>
-  new Uint8Array(await new Response(s).arrayBuffer());
+const drain = async (s: { stream: ReadableStream<Uint8Array> }) =>
+  new Uint8Array(await new Response(s.stream).arrayBuffer());
 
 test("stat: sized source advertises ranges", async () => {
-  const s = await src.stat({ kind: "http", uri: uri("bytes=100000") });
+  const s = await src.stat({ uri: uri("bytes=100000") });
   assert.equal(s.size, 100_000);
   assert.equal(s.acceptsRanges, true);
   assert.ok(s.etag, "no etag on a sized source");
 });
 
 test("stat: chunked source reports no size, no ranges", async () => {
-  const s = await src.stat({ kind: "http", uri: uri("rows=100") });
+  const s = await src.stat({ uri: uri("rows=100") });
   assert.equal(s.size, undefined);
   assert.equal(s.acceptsRanges, false);
 });
 
+test("open: the stat comes back with the body, so nobody needs a HEAD", async () => {
+  // The whole reason open returns one: run() would otherwise pay a second round
+  // trip to learn what the response headers already said.
+  const { stream, stat } = await src.open({ uri: uri("bytes=100000") });
+  await stream.cancel();
+  assert.deepEqual(stat, await src.stat({ uri: uri("bytes=100000") }));
+});
+
+test("open: a ranged stat reports the object's size, not the slice's", async () => {
+  // content-length on a 206 is the slice. Reporting it as the size would make a
+  // resumed run think the feed shrank to whatever is left of it.
+  const { stream, stat } = await src.open({ uri: uri("bytes=50000") }, { start: 20_000 });
+  await stream.cancel();
+  assert.equal(stat.size, 50_000);
+  assert.equal(stat.acceptsRanges, true);
+});
+
+test("open: a 206 that won't name the total reports no size, not the slice's", async () => {
+  // `bytes 0-99/*` is legal and means "partial, total unknown". Falling back to
+  // content-length there reports 100 bytes for a file of unknown size — the same
+  // shrinking-feed lie as above, arrived at from the other direction. The fixture
+  // can't produce it, so this one brings its own server.
+  const odd = await serve(
+    () =>
+      new Response("x".repeat(100), {
+        status: 206,
+        headers: { "content-range": "bytes 0-99/*", "content-length": "100" },
+      }),
+  );
+  try {
+    const { stream, stat } = await src.open({ uri: odd.origin }, { start: 0 });
+    await stream.cancel();
+    assert.equal(stat.size, undefined);
+    assert.equal(stat.acceptsRanges, true);
+  } finally {
+    await odd.close();
+  }
+});
+
 test("open: full read matches the fixture byte count", async () => {
-  const body = await drain(await src.open({ kind: "http", uri: uri("bytes=50000") }));
+  const body = await drain(await src.open({ uri: uri("bytes=50000") }));
   assert.equal(body.byteLength, 50_000);
 });
 
 test("open: ranged reads splice back into the whole file", async () => {
-  const ref = { kind: "http", uri: uri("bytes=50000") } as const;
+  const ref = { uri: uri("bytes=50000") } as const;
   const whole = await drain(await src.open(ref));
 
   const a = await drain(await src.open(ref, { start: 0, end: 19_999 }));
@@ -50,18 +89,18 @@ test("open: ranged reads splice back into the whole file", async () => {
 test("open: range against a no-Range server throws instead of restarting silently", async () => {
   // The dangerous case: server returns 200 + full body, caller thinks it got
   // bytes from the offset, every row before it lands twice.
-  const ref = { kind: "http", uri: uri("rows=1000") } as const;
+  const ref = { uri: uri("rows=1000") } as const;
   await assert.rejects(src.open(ref, { start: 5000 }), RangeUnsupported);
   // Same source without a range is fine — degrade to restart-from-zero.
   assert.ok((await drain(await src.open(ref))).byteLength > 0);
 });
 
 test("open: 416 when the range is past the end", async () => {
-  await assert.rejects(src.open({ kind: "http", uri: uri("bytes=1000") }, { start: 5000 }), /416/);
+  await assert.rejects(src.open({ uri: uri("bytes=1000") }, { start: 5000 }), /416/);
 });
 
 test("open: etag mismatch is refused, match is served", async () => {
-  const ref = { kind: "http", uri: uri("bytes=1000") } as const;
+  const ref = { uri: uri("bytes=1000") } as const;
   const { etag } = await src.stat(ref);
 
   await assert.rejects(src.open({ ...ref, etag: 'W/"stale"' }), SourceChanged);
@@ -69,7 +108,7 @@ test("open: etag mismatch is refused, match is served", async () => {
 });
 
 test("open: server error surfaces", async () => {
-  await assert.rejects(src.open({ kind: "http", uri: uri("status=503") }), /503/);
+  await assert.rejects(src.open({ uri: uri("status=503") }), /503/);
 });
 
 test("open: a feed that dies mid-body fails the read instead of ending short", async () => {
@@ -81,6 +120,6 @@ test("open: a feed that dies mid-body fails the read instead of ending short", a
   // `chunk` is small so the abort lands mid-body. At the default 64 KB the very
   // first pull already exceeds abortAt and the socket dies before the headers
   // flush, which fails `open()` instead — also loud, but a different path.
-  const ref = { kind: "http", uri: uri("bytes=200000&abortAt=20000&chunk=4096") } as const;
+  const ref = { uri: uri("bytes=200000&abortAt=20000&chunk=4096") } as const;
   await assert.rejects(drain(await src.open(ref)));
 });

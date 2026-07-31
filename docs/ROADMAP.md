@@ -9,14 +9,14 @@ correct and fast on a demo feed; it cannot yet read a feed that is gzipped, lati
 behind a header. Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is
 asking for it yet.
 
-## State at HEAD (9387e39, verified)
+## State at HEAD (verified, not remembered)
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 144 tests green |
+| `run()` pipeline, batching, metrics, issue reporting | done, 147 tests green |
 | CSV + XML parsers, no deps | done |
 | `@gristmill/coerce` money/date/int/stock | done |
-| `SourceReader` over `fetch` | done — no headers, no auth, HEAD assumed |
+| `SourceReader` over `fetch` | done — no headers, no auth. One round trip: `open()` returns its own stat |
 | Fixture server + generator | done |
 | `@gristmill/adapter-file` | does not exist — the empty husk was deleted, feature 1 creates it |
 | Encoding, decompression, resume, S3, ingress, events, JSONL | not started |
@@ -24,7 +24,7 @@ asking for it yet.
 Two corrections worth recording, because both were believed otherwise:
 
 - `run()` **never passes a range.** `open(ref)` is called with one argument
-  ([pipeline.ts:121](../packages/core/src/pipeline.ts#L121)), so the `SourceReader` range parameter,
+  ([pipeline.ts:104](../packages/core/src/pipeline.ts#L104)), so the `SourceReader` range parameter,
   `SourceStat.acceptsRanges` and `RangeUnsupported` are a port with no caller. Resume is not
   half-built; it is unbuilt.
 - The encoding / `decompress` / `adapter-file` work described in an earlier session **is not in
@@ -41,8 +41,12 @@ remaining failure is transport or decode.
 ### 1. File `SourceReader`
 
 `Readable.toWeb(createReadStream(path))`, `stat()` from `fs.stat` with `acceptsRanges: true`,
-`open(range)` as `createReadStream(path, { start, end })`. Ranges come free, which makes this the
-cheapest place to build and test feature 5.
+`open(range)` as `createReadStream(path, { start, end })` returning `{ stream, stat }` — one
+`fs.stat` serves both methods. Ranges come free, which makes this the cheapest place to build and
+test feature 5.
+
+A file has no etag. Use `size:mtimeMs`, or `SourceChanged` can never fire and a resume happily
+splices two different files.
 
 - **Where:** `packages/adapter-file/src/file-source.ts` — new package, `package.json` included.
 - **Why now:** every other feature wants a source that doesn't need a server. Bench and tests
@@ -86,6 +90,9 @@ Four small things, one file: a `headers` option (auth tokens, User-Agent — som
 default agent); fall back to a `Range: bytes=0-0` GET when `HEAD` answers 405; map 304 to "no work"
 and 429/503 to a retryable error rather than a bare `Error`.
 
+The 405 fallback got cheaper and less urgent: `open()` returns its own stat, so an import never
+issues a HEAD at all. Only `stat()` does, and its caller is the not-yet-built cron poller.
+
 - **Where:** [http-source.ts](../packages/adapter-fetch/src/http-source.ts) — its three `ponytail:`
   comments are exactly this list.
 - **Done when:** the fixture server can be told to 405 a HEAD and 429 a GET, and `stat()`/`open()`
@@ -105,6 +112,8 @@ offset with the pinned etag.
 - **Where:** [pipeline.ts](../packages/core/src/pipeline.ts). The ports already say all of this;
   only `run()` and the byte counter change. Persisting a checkpoint is the caller's job — the
   example puts it in the same SQLite as the products.
+- **What is missing to build it:** `open()` hands `run()` the etag, and `RunReport` drops it. A
+  caller cannot checkpoint what it has no way to read, so the report has to carry the stat.
 - **The trap:** a byte offset is only a row boundary by luck. Checkpoint the offset of the *last
   byte the parser consumed*, not the last byte fetched, or resume replays or skips a partial row.
   Cheapest correct version: parsers report bytes-consumed-at-row-end; row-level idempotency

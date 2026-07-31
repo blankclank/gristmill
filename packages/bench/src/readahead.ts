@@ -15,7 +15,7 @@ const CONSUMER_BYTES_PER_SEC = 20e6;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const source = httpSource();
 
-const reader = (await source.open({ kind: "http", uri: url! })).getReader();
+const reader = (await source.open({ uri: url! })).stream.getReader();
 let bytes = 0;
 let peakRss = 0;
 

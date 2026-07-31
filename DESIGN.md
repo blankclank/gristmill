@@ -56,9 +56,17 @@ interface Lease {
 }
 
 // 2. Where the bytes live. Ranged read is required for resumability.
+//    No `kind` on the ref: the caller already picked the adapter. The envelope
+//    above carries it, because a router reading one does have to choose.
+type SourceStat = { size?: number; etag?: string; acceptsRanges: boolean };
+
 interface SourceReader {
-  stat(ref: SourceRef): Promise<{ size?: number; etag?: string; acceptsRanges: boolean }>;
-  open(ref: SourceRef, range?: { start: number; end?: number }): Promise<ReadableStream<Uint8Array>>;
+  // For deciding whether to open at all — the cron poller diffing etags.
+  stat(ref: SourceRef): Promise<SourceStat>;
+  // The stat rides back with the body: those are the response headers anyway,
+  // and a HEAD first would buy a second round trip and the same answer.
+  open(ref: SourceRef, range?: { start: number; end?: number }):
+    Promise<{ stream: ReadableStream<Uint8Array>; stat: SourceStat }>;
 }
 
 // 3. What we tell the world.
@@ -70,6 +78,11 @@ interface EventPublisher {
 Only `SourceReader` is implemented. `open()` with a range throws `RangeUnsupported` rather than
 silently handing back the whole body from offset zero — that silent case is the one that
 duplicates rows.
+
+`run()` calls `open()` and nothing else. Statting first cost an HTTP HEAD per import to learn what
+the GET's own headers already said, and the etag it pinned onto a read issued microseconds later
+guarded a window nothing can go wrong in. The pin that matters is `ref.etag` from a checkpoint,
+and `open` takes it directly.
 
 ### The job envelope
 
@@ -148,7 +161,7 @@ wired into the pipeline.
 
 | Port | Adapter | Built? |
 |---|---|---|
-| `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 57 lines | yes |
+| `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 74 lines | yes |
 | `SourceReader` (s3) | `@aws-sdk/client-s3` + `Range` header | no |
 | `SourceReader` (file) | `Readable.toWeb(createReadStream(p))` | no |
 | `JobIngress` (kafka) | `kafkajs` or `confluent-kafka-javascript` | no |

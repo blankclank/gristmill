@@ -1,5 +1,5 @@
 export type {
-  SourceRef, SourceStat, SourceReader,
+  SourceRef, SourceStat, SourceOpen, SourceReader,
   IngestJob, Lease, JobIngress, IngestEvent, EventPublisher,
 } from "./ports.ts";
 export { RangeUnsupported, SourceChanged } from "./ports.ts";

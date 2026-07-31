@@ -1,8 +1,13 @@
 // Interfaces only. No imports, and no `node:` anything.
 
+/**
+ * What a reader needs to open a source. No `kind`: the caller picked the
+ * adapter, so repeating which one at every call site says nothing. `IngestJob`
+ * carries it, because a router reading an envelope does have to choose.
+ */
 export type SourceRef = {
-  kind: "s3" | "file" | "http";
   uri: string;
+  /** Pins the object version. Set it from a checkpoint; a resume splices two files without it. */
   etag?: string;
 };
 
@@ -14,10 +19,21 @@ export type SourceStat = {
   acceptsRanges: boolean;
 };
 
+export type SourceOpen = {
+  stream: ReadableStream<Uint8Array>;
+  /** Free: the same headers the body arrived with. Saves `stat()` a round trip. */
+  stat: SourceStat;
+};
+
 export interface SourceReader {
+  /**
+   * Metadata without a body, for deciding whether to open at all — the cron
+   * poller in DESIGN.md diffing etags against what it already imported. A
+   * reader that is about to read wants `open`, which brings its own.
+   */
   stat(ref: SourceRef): Promise<SourceStat>;
   /** Throws RangeUnsupported if a range was asked for and the source ignored it. */
-  open(ref: SourceRef, range?: { start: number; end?: number }): Promise<ReadableStream<Uint8Array>>;
+  open(ref: SourceRef, range?: { start: number; end?: number }): Promise<SourceOpen>;
 }
 
 /** The source ignored a Range request. Caller must restart from zero. */
@@ -39,7 +55,8 @@ export class SourceChanged extends Error {
 export type IngestJob = {
   v: 1;
   jobId: string;
-  source: SourceRef;
+  /** The pointer, never the payload — plus which adapter opens it. */
+  source: SourceRef & { kind: "s3" | "file" | "http" };
   format: "csv" | "xml" | "jsonl";
   tenant: string;
   mode: "full" | "delta";

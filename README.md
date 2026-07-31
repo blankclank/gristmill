@@ -17,7 +17,7 @@ packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — ships no `node:` imports
   parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML, no dependencies
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
-  adapter-fetch/ @gristmill/adapter-fetch the SourceReader, over global fetch. 57 lines
+  adapter-fetch/ @gristmill/adapter-fetch the SourceReader, over global fetch. 74 lines
   fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
   bench/         @gristmill/bench         measurements that settle a design question
 examples/

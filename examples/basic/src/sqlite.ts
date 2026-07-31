@@ -49,7 +49,7 @@ async function pass(label: string) {
 
   const report = await run({
     source: httpSource(),
-    ref: { kind: "http", uri: feed },
+    ref: { uri: feed },
     batchSize: BATCH_SIZE,
 
     parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
