@@ -1,6 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { decompressed, type Decompress } from "./decompress.ts";
-import { createLogger, noopLogger, type Logger } from "./logger.ts";
+import { createLogger, type Logger } from "./logger.ts";
 import { createMetrics, logReport, type Report } from "./metrics.ts";
 import type { SourceReader, SourceRef, SourceStat } from "./ports.ts";
 import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
@@ -23,9 +23,8 @@ type Common<Raw> = {
   decompress?: Decompress;
   /** Cancels the read between batches, never mid-flush. */
   signal?: AbortSignal;
+  /** Defaults to a stdout logger. Pass `noopLogger` for a silent run. */
   logger?: Logger;
-  /** Return the report without logging it. */
-  quiet?: boolean;
 };
 
 export type ValidatedOptions<Raw, Out> = Common<Raw> & {
@@ -64,7 +63,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
-  const log = (opts.logger ?? (opts.quiet ? noopLogger : createLogger())).child({ uri: ref.uri });
+  const log = (opts.logger ?? createLogger()).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
   const count = (name: string, n?: number) => metrics.count(name, n);
   const ctx: Ctx = { count, log };
@@ -220,10 +219,8 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   }
 
   const report: RunReport = { ...metrics.report(), issues, source: stat };
-  if (!opts.quiet) {
-    logReport(log, report, issues.rows ? { rejected: issues.rows } : undefined);
-    if (issues.rows) log.warn("rejected rows", { byPath: issues.byPath });
-  }
+  logReport(log, report, issues.rows ? { rejected: issues.rows } : undefined);
+  if (issues.rows) log.warn("rejected rows", { byPath: issues.byPath });
   return report;
 
   async function phase<T>(name: string, fn: () => Promise<T>): Promise<T> {

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Decompress } from "./decompress.ts";
+import { noopLogger } from "./logger.ts";
 import { run } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
 
@@ -64,7 +65,7 @@ test("every row reaches the sink exactly once, in batches", async () => {
     ref,
     parse: lines,
     batchSize: 1000,
-    quiet: true,
+    logger: noopLogger,
     sink(batch) {
       batches.push(batch.length);
       seen.push(...batch);
@@ -84,7 +85,7 @@ test("a remainder smaller than one batch still flushes", async () => {
     ref,
     parse: lines,
     batchSize: 1000,
-    quiet: true,
+    logger: noopLogger,
     sink: (b) => void batches.push(b.length),
   });
   assert.deepEqual(batches, [5]);
@@ -98,7 +99,7 @@ test("ctx.count lands in the returned report", async () => {
       count("streams-opened");
       return lines(bytes);
     },
-    quiet: true,
+    logger: noopLogger,
     sink(batch, { count }) {
       for (const row of batch) if (row.endsWith("7")) count("lucky");
     },
@@ -115,7 +116,7 @@ test("a failing sink surfaces instead of being swallowed", async () => {
       ref,
       parse: lines,
       batchSize: 100,
-      quiet: true,
+      logger: noopLogger,
       sink: () => {
         throw new Error("store is down");
       },
@@ -142,7 +143,7 @@ test("the caller's etag is pinned onto the read, and nothing else is asked", asy
     source: spy,
     ref: { uri: "mem://feed", etag: 'W/"pinned"' },
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.equal(opened, 'W/"pinned"');
@@ -154,7 +155,7 @@ test("the report carries the stat open() returned", async () => {
     source: memorySource(rowsText(10)),
     ref,
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.deepEqual(report.source, {
@@ -191,7 +192,7 @@ test("schema splits the batch and types what the sink receives", async () => {
     parse: lines,
     normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
     schema: evenNumbers,
-    quiet: true,
+    logger: noopLogger,
     sink(batch) {
       // batch is Parsed[], inferred from the schema — not string[], not unknown[].
       for (const row of batch) kept.push(row);
@@ -217,7 +218,7 @@ test("the issue sample is bounded but the counts are complete", async () => {
     schema: evenNumbers,
     batchSize: 100,
     sampleIssues: 10,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
 
@@ -235,7 +236,7 @@ test("row numbers in issues are absolute, not batch-relative", async () => {
     normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
     schema: evenNumbers,
     batchSize: 100,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.deepEqual(report.issues.sample.map((s) => s.row).slice(0, 3), [1, 3, 5]);
@@ -253,7 +254,7 @@ test("without a schema, transform in parse — the element type follows", async 
           transform: (row, c) => c.enqueue(Number(row.replace("row-", ""))),
         }),
       ),
-    quiet: true,
+    logger: noopLogger,
     sink: (batch) => void seen.push(...batch),
   });
   assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // numbers, not strings
@@ -277,7 +278,7 @@ test("an async schema is awaited, a sync one is not", async () => {
     ref,
     parse: lines,
     schema: asyncSchema,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.equal(sawPromise, true);
@@ -311,7 +312,7 @@ test("a schema whose validate is a method keeps its receiver", async () => {
     parse: lines,
     normalize: (row: string) => row.replace("row-", ""),
     schema: { "~standard": new MaxProps(4) },
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.equal(report.issues.rows, 5); // 5..9 rejected, 0..4 kept
@@ -344,7 +345,7 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
     source: slow,
     ref,
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
 
@@ -396,7 +397,7 @@ test("time spent in the flush is not charged to fetch", async () => {
     schema: {
       "~standard": { version: 1, vendor: "test", validate: (value) => ({ value: value as string }) },
     } satisfies StandardSchemaV1<unknown, string>,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
 
@@ -421,7 +422,7 @@ test("time-to-first-row is the first row, not the first batch", async () => {
     schema: {
       "~standard": { version: 1, vendor: "test", validate: (value) => ({ value: value as string }) },
     } satisfies StandardSchemaV1<unknown, string>,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
 
@@ -450,7 +451,7 @@ test("chunkBytes caps what parse is handed, whatever the source answers with", a
     ref,
     parse: spy,
     chunkBytes: 256,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
 
@@ -470,7 +471,7 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
         ref,
         parse: lines,
         chunkBytes,
-        quiet: true,
+        logger: noopLogger,
         sink: () => {},
       }),
       /chunkBytes must be at least 1/,
@@ -515,7 +516,7 @@ test("a gzipped source reaches the sink as the same rows as the plain one", asyn
     ref,
     parse: lines,
     decompress: "gzip",
-    quiet: true,
+    logger: noopLogger,
     sink: (batch) => void seen.push(...batch),
   });
   assert.equal(report.rows, 2000);
@@ -531,7 +532,7 @@ test("every format the option names round-trips", async () => {
       ref,
       parse: lines,
       decompress: format,
-      quiet: true,
+      logger: noopLogger,
       sink: (b) => void seen.push(...b),
     });
     assert.deepEqual(seen, text.split("\n"), format);
@@ -545,7 +546,7 @@ test("an unnamed deflate feed is passed through, because it has no magic to read
     source: byteSource(await compress(text, "deflate")),
     ref,
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: (b) => void seen.push(...b),
   });
   assert.ok(seen.length > 0, "nothing reached the sink at all");
@@ -563,7 +564,7 @@ test("bytes counts the wire, not what it inflated to", async () => {
     ref,
     parse: lines,
     decompress: "gzip",
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.equal(report.bytes, gz.byteLength);
@@ -578,7 +579,7 @@ test("a truncated gzip fails the run instead of ending early", async () => {
       ref,
       parse: lines,
       decompress: "gzip",
-      quiet: true,
+      logger: noopLogger,
       sink: (batch) => void seen.push(...batch),
     }),
   );
@@ -592,7 +593,7 @@ test("plain bytes with decompress set fail loudly, not silently", async () => {
       ref,
       parse: lines,
       decompress: "gzip",
-      quiet: true,
+      logger: noopLogger,
       sink: () => {},
     }),
   );
@@ -607,7 +608,7 @@ test("gzipped and plain feeds both import, with no option set on either", async 
       source: byteSource(bytes),
       ref,
       parse: lines,
-      quiet: true,
+      logger: noopLogger,
       sink: (b) => void seen.push(...b),
     });
     assert.deepEqual(seen, text.split("\n"));
@@ -621,7 +622,7 @@ test("the magic is found even when it is split across chunks", async () => {
     ref,
     parse: lines,
     chunkBytes: 1,
-    quiet: true,
+    logger: noopLogger,
     sink: (b) => void seen.push(...b),
   });
   assert.deepEqual(seen, rowsText(200).split("\n"));
@@ -633,7 +634,7 @@ test("a detected gzip still counts the wire", async () => {
     source: byteSource(gz),
     ref,
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: () => {},
   });
   assert.equal(report.bytes, gz.byteLength);
@@ -645,7 +646,7 @@ test("a feed too short to hold the magic is passed through", async () => {
     source: byteSource(new TextEncoder().encode("x")),
     ref,
     parse: lines,
-    quiet: true,
+    logger: noopLogger,
     sink: (b) => void seen.push(...b),
   });
   assert.deepEqual(seen, ["x"]);
@@ -661,7 +662,7 @@ test("an aborted run rejects with the reason, after the batch in flight lands", 
       ref,
       parse: lines,
       batchSize: 10,
-      quiet: true,
+      logger: noopLogger,
       signal: stop.signal,
       sink(batch) {
         got.push(...batch);
@@ -681,7 +682,7 @@ test("a signal already aborted opens nothing", async () => {
     open: (r, range) => (opened++, inner.open(r, range)),
   };
   await assert.rejects(
-    run({ source, ref, parse: lines, quiet: true, signal: AbortSignal.abort(), sink: () => {} }),
+    run({ source, ref, parse: lines, logger: noopLogger, signal: AbortSignal.abort(), sink: () => {} }),
     { name: "AbortError" },
   );
   assert.equal(opened, 0);
@@ -717,7 +718,7 @@ test("aborting cancels the source stream instead of leaving the socket open", as
       ref,
       parse: lines,
       batchSize: 10,
-      quiet: true,
+      logger: noopLogger,
       signal: stop.signal,
       sink: () => stop.abort("enough"),
     }),
@@ -739,7 +740,7 @@ test("aborting a stalled feed rejects instead of hanging on the read", async () 
   const stop = new AbortController();
   void sleep(5).then(() => stop.abort());
   await assert.rejects(
-    run({ source, ref, parse: lines, quiet: true, signal: stop.signal, sink: () => {} }),
+    run({ source, ref, parse: lines, logger: noopLogger, signal: stop.signal, sink: () => {} }),
     { name: "AbortError" },
   );
 });
@@ -761,7 +762,7 @@ test("an abort landing inside open() still interrupts the read", async () => {
   void sleep(5).then(() => stop.abort());
   await assert.rejects(
     Promise.race([
-      run({ source, ref, parse: lines, quiet: true, signal: stop.signal, sink: () => {} }),
+      run({ source, ref, parse: lines, logger: noopLogger, signal: stop.signal, sink: () => {} }),
       sleep(1000).then(() => assert.fail("the run never settled")),
     ]),
     { name: "AbortError" },
