@@ -39,8 +39,8 @@ test("open: a file:// URL and a bare path are the same source", async () => {
 });
 
 test("open: ranged reads splice back into the whole file", async () => {
-  // Deliberately the same assertion the HTTP suite makes: resume depends on the
-  // two adapters agreeing byte for byte.
+  // The same assertion the HTTP suite makes: resume depends on the two adapters
+  // agreeing byte for byte.
   const path = write("ranged.bin", "abcdefghij");
   const whole = await drain(await src.open({ uri: path }));
 
@@ -60,8 +60,7 @@ test("open: a pinned etag refuses a file that changed underneath it", async () =
   const path = write("pinned.csv", "one");
   const { etag } = await src.stat({ uri: path });
 
-  // Same bytes, so only mtime moves — the case a content check would miss and
-  // a resume would splice straight through.
+  // Same bytes, so only mtime moves — what a content check would miss.
   utimesSync(path, new Date(), new Date(Date.now() + 5000));
   await assert.rejects(src.open({ uri: path, etag }), SourceChanged);
 

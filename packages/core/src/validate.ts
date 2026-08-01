@@ -1,14 +1,10 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 
-/**
- * What a run learned about the rows it rejected. `sample` is capped so a feed
- * where every row fails can't OOM the process reporting on it; `byPath` is
- * bounded already, since paths come from the schema.
- */
 export type IssueSummary = {
   /** Rows that failed. One row can raise several issues. */
   rows: number;
   sample: { row: number; path: string; message: string }[];
+  /** Needs no cap: paths come from the schema, not the feed. */
   byPath: Record<string, number>;
 };
 
@@ -18,8 +14,6 @@ const pathOf = (issue: StandardSchemaV1.Issue): string =>
   issue.path?.map((p) => String(typeof p === "object" ? p.key : p)).join(".") ?? "";
 
 /**
- * Validate a batch into rows that passed and a bounded record of what didn't.
- *
  * Never throws on a bad row: exception construction captures a stack trace, and
  * a bad feed is all bad rows. Sync validators are not awaited either — `await`
  * on a plain value still costs a microtask per row.

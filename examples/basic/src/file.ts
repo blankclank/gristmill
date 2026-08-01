@@ -4,9 +4,8 @@
 //   pnpm example:file            # ROWS=n for a different size
 //   LOG_LEVEL=debug pnpm example:file
 //
-// Diff this against csv.ts: one import and one line. That is hard constraint 4
-// run rather than asserted — a feed that moved to a local path costs an
-// adapter, not a pipeline change.
+// Diff this against csv.ts: one import and one line. Hard constraint 4, run
+// rather than asserted.
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";

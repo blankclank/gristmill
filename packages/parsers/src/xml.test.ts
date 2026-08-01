@@ -26,8 +26,6 @@ test("rows come out of the fixture feed", async () => {
 });
 
 test("the generator's nesting, repeats and namespace read back", async () => {
-  // The round trip is the point: the fixture emits the three shapes a flat feed
-  // can't express, and the parser has to hand them back intact.
   const schema = parseFields("id,shipping.country:countryCode,img:additionalImage[2]");
   const rows = await collect(xmlRows(feed({ rows: 5, format: "xml", ns: "g", schema })));
 
@@ -48,8 +46,6 @@ test("attributes are @name and mixed content keeps #text", async () => {
   sameShape(rows, [
     {
       "@id": "5",
-      // Both the value and the attribute survive. Flattening here would throw
-      // one of them away, and only the caller knows which one they meant.
       price: { "@currency": "PLN", "#text": "12,99" },
       plain: "x",
     },
@@ -57,8 +53,6 @@ test("attributes are @name and mixed content keeps #text", async () => {
 });
 
 test("an empty row is emitted, not dropped", async () => {
-  // The schema decides a row is unusable. A row that never reaches it is
-  // missing from the reject count as well as from the store.
   const rows = await parse(`<f><item/><item><b>y</b></item><item></item></f>`);
   sameShape(rows, [{}, { b: "y" }, {}]);
 });
@@ -76,14 +70,11 @@ test("nested groups nest", async () => {
 });
 
 test("the row element defaults to the first child of the root", async () => {
-  // No configuration, and the row tag is not called "item".
   const rows = await parse(`<catalog><product><id>1</id></product><product><id>2</id></product></catalog>`);
   assert.deepEqual(rows.map((r) => r.id), ["1", "2"]);
 });
 
 test("an <rss> root is a row deeper, because RSS 2.0 says so", async () => {
-  // Merchant Center feeds are this shape. Without the exception the default
-  // returns a single row holding the entire channel.
   const rows = await parse(
     `<rss version="2.0"><channel><title>shop</title>` +
       `<item><g:id>1</g:id></item><item><g:id>2</g:id></item>` +
@@ -102,8 +93,6 @@ test("a row element can be named, and outer elements are ignored", async () => {
 
 test("namespace prefixes are dropped unless asked for", async () => {
   const gmc = `<feed><item><g:id>1</g:id><g:price>10.00 USD</g:price></item></feed>`;
-  // Note the prefix is never declared. A namespace-aware parser errors here;
-  // real feeds do this constantly.
   sameShape(await parse(gmc), [{ id: "1", price: "10.00 USD" }]);
   sameShape(await parse(gmc, { stripPrefix: false }), [{ "g:id": "1", "g:price": "10.00 USD" }]);
 });
@@ -121,7 +110,6 @@ test("an element named __proto__ is a field, not the prototype", async () => {
   sameShape(row["__proto__"], { polluted: "yes" });
   assert.equal(Object.getPrototypeOf(row), null);
   assert.ok(!(row instanceof Array));
-  // Nothing global was touched either, before or after the fix.
   assert.equal("polluted" in {}, false);
 });
 
@@ -147,13 +135,12 @@ test("numeric character references decode, decimal and hex", async () => {
 });
 
 test("an entity nobody declared stays exactly as written", async () => {
-  // Bare `&` is malformed XML and every feed ships it. Failing a whole
-  // catalogue over one character is the wrong trade, and inventing a value for
-  // `&nbsp;` in a price field is a worse one.
+  // Bare `&` is malformed XML and every feed ships it. Failing a catalogue over
+  // one character is the wrong trade; inventing a value for `&nbsp;` is worse.
   const rows = await parse(
     `<f><item><a>Tom &amp; Jerry</a><b>M&S</b><c>a&nbsp;b</c>` +
-      // The lookup is a Map for this reason: on an object literal these two
-      // resolve to a function and a prototype.
+      // Why the lookup is a Map: on an object literal these resolve to a
+      // function and a prototype.
       `<d>&constructor;&__proto__;</d></item></f>`,
   );
   sameShape(rows[0], { a: "Tom & Jerry", b: "M&S", c: "a&nbsp;b", d: "&constructor;&__proto__;" });
@@ -190,10 +177,9 @@ for (const [name, doc] of [
 }
 
 test("a token that never ends is dropped rather than buffered forever", async () => {
-  // The two bounded-memory guards, and the only paths where this parser gives
-  // up on input that is still arriving. Both are the XML spelling of the CSV
-  // parser's maxRowChars: without them one unclosed construct turns the rest of
-  // a 40 GB feed into a single token, or a single stack.
+  // The XML spelling of the CSV parser's maxRowChars: without these, one
+  // unclosed construct turns the rest of a 40 GB feed into a single token or a
+  // single stack.
   const forever = (head: string, piece: string) => {
     let n = 0;
     return new ReadableStream<Uint8Array>({
@@ -209,8 +195,6 @@ test("a token that never ends is dropped rather than buffered forever", async ()
 });
 
 test("malformed XML fails the run rather than truncating it", async () => {
-  // An unclosed <item> swallows every element after it, so there is no honest
-  // row count to return — unlike CSV, where the next line stands on its own.
   await assert.rejects(collect(xmlRows(feed({ rows: 200, format: "xml", broken: 0.02 }))));
 });
 
@@ -224,10 +208,8 @@ test("the result is identical whatever the chunk boundaries are", async () => {
 });
 
 test("every token survives being cut in half, at every offset", async () => {
-  // The fixture feed is elements, text and attributes only. This one is the
-  // rest of the grammar, and a token held for the next chunk is the one thing
-  // in the parser that can silently run twice — so every construct is split at
-  // every character rather than at a few sampled sizes.
+  // A token held for the next chunk is the one thing in this parser that can
+  // silently run twice, so split at every character, not at sampled sizes.
   const doc =
     `<?xml version="1.0"?><!DOCTYPE f [<!ENTITY e "x">]><f><!--c--><item id="1">` +
     `<a>caf&#233; &amp; bar</a><b><![CDATA[<raw> & co]]></b><c x='>'/><d><e>1</e><e>2</e></d>` +
@@ -247,10 +229,7 @@ test("every token survives being cut in half, at every offset", async () => {
   }
 });
 
-// --- encoding -----------------------------------------------------------------
-
 test("encoding: the stated label beats the declaration, which is the thing that lies", async () => {
-  // Declaration says utf-8, bytes are latin-1 \u2014 what a transcoded feed looks like.
   const text = `<?xml version="1.0" encoding="utf-8"?><rss><channel>` +
     `<item><id>1</id><title>caf\u00e9</title></item>` +
     `<item><id>2</id><title>\u00c6bleskiver</title></item></channel></rss>`;
@@ -258,7 +237,6 @@ test("encoding: the stated label beats the declaration, which is the thing that 
   const rows = await collect(xmlRows(chunkedBytes(bytes, 5), { encoding: "iso-8859-1" }));
   assert.deepEqual(rows.map((r) => r["title"]), ["caf\u00e9", "\u00c6bleskiver"]);
 
-  // Believing the declaration instead gets you this, and no error with it.
   const wrong = await collect(xmlRows(chunkedBytes(bytes, 5)));
   assert.deepEqual(wrong.map((r) => r["title"]), ["caf\ufffd", "\ufffdbleskiver"]);
 });

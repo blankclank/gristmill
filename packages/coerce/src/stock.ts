@@ -8,11 +8,7 @@ import { coerceInt } from "./number.ts";
 
 export type StockStatus = "in_stock" | "out_of_stock" | "preorder" | "backorder" | "unknown";
 
-/**
- * Keys are already normalised: lowercased with spaces, underscores, dashes and
- * periods removed, so "In Stock", "in-stock" and "IN_STOCK" all land on
- * "instock" and cost one lookup instead of one branch each.
- */
+/** Keys pre-normalised, so "In Stock", "in-stock" and "IN_STOCK" cost one lookup. */
 const WORDS = new Map<string, StockStatus>(Object.entries({
   // en
   instock: "in_stock", available: "in_stock", yes: "in_stock", y: "in_stock", true: "in_stock",
@@ -48,16 +44,15 @@ export function coerceStock(input: string | number | boolean | null | undefined)
   }
 
   // A quantity column doubles as an availability column in half the affiliate
-  // networks, so "0" is out of stock and "1 234" is in it. Read before the noise
-  // is stripped: that strip removes the grouping and the sign along with it, so
-  // "1 234" would otherwise look like the word "1234" and "-3" like 3.
+  // networks. Read before the noise strip, which removes the grouping and the
+  // sign: "1 234" would otherwise read as the word "1234" and "-3" as 3.
   const trimmed = input.trim();
   const quantity = coerceInt(trimmed);
   if (quantity !== undefined) return quantity > 0 ? "in_stock" : "out_of_stock";
 
   const key = trimmed.replace(NOISE, "").toLowerCase();
   if (!key) return "unknown";
-  // A Map, not an object: `WORDS["constructor"]` on a plain object hands back a
-  // function, and feed values are untrusted keys.
+  // A Map, not an object: feed values are untrusted keys and `["constructor"]`
+  // on a plain object hands back a function.
   return WORDS.get(key) ?? "unknown";
 }

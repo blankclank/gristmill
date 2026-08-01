@@ -1,14 +1,11 @@
-// What DESIGN.md says to print at the end of every job: rows/sec, MB/sec, peak
-// RSS, time-to-first-row, and where the time actually went.
-
 import type { Fields, Logger } from "./logger.ts";
 
 export type Phase = string;
 
 export type Report = {
-  /** Rows delivered to the sink this run. On a resume the skipped prefix is in `counts.rowsSkipped`, not here. */
+  /** Rows delivered to the sink. On a resume the skipped prefix is in `counts.rowsSkipped`. */
   rows: number;
-  /** Bytes read this run, prefix included — so on a resume this covers more rows than `rows` does. */
+  /** Bytes read, prefix included — so on a resume this covers more rows than `rows` does. */
   bytes: number;
   ms: number;
   rowsPerSec: number;
@@ -16,7 +13,6 @@ export type Report = {
   /** Streaming health: if this is large, something buffered before yielding. */
   timeToFirstRowMs: number | null;
   peakRssMb: number;
-  /** Wall time per phase, and what share of the run it was. */
   phases: Record<Phase, { ms: number; pct: number }>;
   counts: Record<string, number>;
 };
@@ -27,15 +23,13 @@ const rss = () =>
 export type MetricsOptions = {
   /** Monotonic and sub-millisecond. Injectable so tests get a stable clock. */
   now?: () => number;
-  /** Emit a progress line at most this often. DESIGN.md: ~10/sec is plenty. */
   progressEveryMs?: number;
   logger?: Logger;
 };
 
 export function createMetrics(opts: MetricsOptions = {}) {
   // performance.now(), not Date.now(): whole milliseconds round every sub-ms
-  // batch to zero, and a thousand zeroes still sum to zero. A global, so this
-  // file stays import-free.
+  // batch to zero, and a thousand zeroes still sum to zero.
   const now = opts.now ?? (() => performance.now());
   const progressEvery = opts.progressEveryMs ?? 1000;
   const log = opts.logger;
@@ -50,11 +44,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
   let lastProgress = start;
 
   return {
-    /**
-     * Time a phase. Returns the stop function. Call this per batch, never per
-     * row — the closure allocation is nothing next to 1000 rows, and everything
-     * next to one.
-     */
+    /** Per batch, never per row — the closure costs. */
     phase(name: Phase): () => void {
       const t = now();
       return () => {
@@ -67,7 +57,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
       phases[name] = (phases[name] ?? 0) + ms;
     },
 
-    /** The metrics clock, so callers time against the same one the report uses. */
+    /** So callers time against the same clock the report uses. */
     now,
 
     count(name: string, n = 1) {
@@ -75,10 +65,8 @@ export function createMetrics(opts: MetricsOptions = {}) {
     },
 
     /**
-     * The first row out of the parser. Call it there rather than leaving it to
-     * `observe`, which only runs once a whole batch has been normalized,
-     * validated and sunk — a thousand rows of work billed to a number whose
-     * entire job is to say whether the parser streamed or buffered.
+     * Call at the parser, not from `observe` — that runs only once a whole batch
+     * has been normalized, validated and sunk.
      */
     markFirstRow() {
       if (firstRowAt === null) firstRowAt = now();
@@ -113,9 +101,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
       return {
         rows,
         bytes,
-        // Rounded on the way out: a float clock is what makes the phases add
-        // up, but nobody wants to read ms=3550.4319999999998.
-        ms: Math.round(ms),
+        ms: Math.round(ms), // float clock in, rounded out — the phases still add up
         rowsPerSec: Math.round(rows / s),
         mbPerSec: +(bytes / 1e6 / s).toFixed(1),
         timeToFirstRowMs: firstRowAt === null ? null : Math.round(firstRowAt - start),
@@ -129,7 +115,6 @@ export function createMetrics(opts: MetricsOptions = {}) {
   };
 }
 
-/** One-line-per-fact summary. Readable in a terminal, greppable in a log store. */
 export function logReport(log: Logger, report: Report, fields?: Fields): void {
   log.info("done", {
     ...fields,

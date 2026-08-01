@@ -1,14 +1,11 @@
-// The field vocabulary. Every kind is pure over (row context, per-field rng),
-// so a field's value never depends on which other fields were selected.
+// Every kind is pure over (row context, per-field rng), so a field's value never
+// depends on which other fields were selected.
 
 import { exponentOf, symbolOf } from "@gristmill/coerce";
 
 export type Row = Record<string, string>;
 
-/**
- * Derived once per row. Correlated kinds read from it, which is what makes
- * `currency` agree with `countryCode` and prices carry the right symbol.
- */
+/** Derived once per row, so `currency` agrees with `countryCode`. */
 export type RowCtx = {
   index: number;
   /** Product identity, shared so brand, sku, title and description agree. */
@@ -32,10 +29,7 @@ export type RowCtx = {
 
 type Locale = Omit<RowCtx, "index" | "brand" | "adjective" | "noun" | "symbol" | "decimals">;
 
-/**
- * Country -> how it writes money. `symbol` and `decimals` come from
- * @gristmill/coerce instead, so generator and coercer can't drift apart.
- */
+/** `symbol` and `decimals` come from @gristmill/coerce, so the two can't drift. */
 const LOCALES: Locale[] = [
   { country: "PL", country3: "POL", countryName: "Poland", currency: "PLN", symbolAfter: true, decimalSep: ",", groupSep: " ", locale: "pl-PL", language: "pl", vatRate: 0.23 },
   { country: "DE", country3: "DEU", countryName: "Germany", currency: "EUR", symbolAfter: true, decimalSep: ",", groupSep: ".", locale: "de-DE", language: "de", vatRate: 0.19 },
@@ -52,7 +46,6 @@ const ADJECTIVES = ["Heavy-Duty", 'Pro "Series"', "Compact, Foldable", "Titanium
 const COLORS = ["Black", "Racing Green", "Off-White", "Steel", "Oxblood"];
 const SIZES = ["XS", "S", "M", "L", "XL", "One Size"];
 const AVAILABILITY = ["in_stock", "out_of_stock", "preorder", "backorder"];
-/** The same four states as an affiliate network actually sends them. */
 const AVAILABILITY_WORDS = [
   "In Stock", "out of stock", "AVAILABLE", "sold out", "Pre-Order", "back-order",
   "Ikke på lager", "på lager", "auf Lager", "ausverkauft", "dostępny", "en stock",
@@ -86,7 +79,6 @@ export function saltOf(name: string): number {
 const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
 
 export function rowCtx(index: number, seed: number): RowCtx {
-  // Seeded by the row alone — the field list must not move the country.
   const r = rng(Math.imul(seed, 0x9e3779b1) ^ index);
   const locale = pick(r, LOCALES);
   return {
@@ -106,9 +98,8 @@ type KindDef = { gen: Gen; bad: () => string };
 const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
 
 /**
- * Minor units -> a formatted amount. Separators are the caller's choice, not
- * the row's: half these kinds exist to emit a shape the locale never would.
- * `decimals: 0` currencies (JPY) drop the fractional part entirely.
+ * Separators are the caller's choice, not the row's: half these kinds exist to
+ * emit a shape the locale never would. JPY drops the fractional part entirely.
  */
 function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string): string {
   const whole = Math.floor(minor / (ctx.decimals === 0 ? 1 : 100));
@@ -116,16 +107,13 @@ function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string
   return ctx.decimals === 0 ? grouped : `${grouped}${decimalSep}${String(minor % 100).padStart(2, "0")}`;
 }
 
-/** As this row's country would write it. */
 const asLocale = (ctx: RowCtx, minor: number) => render(ctx, minor, ctx.groupSep, ctx.decimalSep);
 
 /** Outside KINDS so `priceMessy` can pick among them without a self-reference. */
 const PRICE = {
   dot: ({ ctx, rand }) => render(ctx, amount(rand), "", "."),
   comma: ({ ctx, rand }) => render(ctx, amount(rand), "", ","),
-  /** Fixed continental shape, "1 299,00" — the name, not the row's locale. */
   spaced: ({ ctx, rand }) => render(ctx, amount(rand), " ", ","),
-  /** Merchant Center format: value, period decimal, ISO 4217 code. */
   iso: ({ ctx, rand }) => `${render(ctx, amount(rand), "", ".")} ${ctx.currency}`,
   symbolPre: ({ ctx, rand }) => `${ctx.symbol}${asLocale(ctx, amount(rand))}`,
   symbolPost: ({ ctx, rand }) => `${asLocale(ctx, amount(rand))} ${ctx.symbol}`,
@@ -143,7 +131,6 @@ const num = (gen: Gen): KindDef => ({ gen, bad: () => "TWO" });
 const price = (gen: Gen): KindDef => ({ gen, bad: () => "n/a" });
 
 export const KINDS = {
-  // identity
   id: text(({ ctx }) => `p-${ctx.index}`),
   sku: text(({ ctx }) => `${ctx.brand.slice(0, 3).toUpperCase()}-${String(ctx.index).padStart(9, "0")}`),
   ean: { gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index), bad: () => "not-an-ean" },
@@ -151,7 +138,6 @@ export const KINDS = {
   mpn: text(({ ctx }) => `MPN${ctx.brand.slice(0, 2).toUpperCase()}${ctx.index}`),
   itemGroupId: text(({ ctx }) => `grp-${Math.floor(ctx.index / 4)}`),
 
-  // text — all read the row's product identity, so they describe one product
   title: text(({ ctx }) => `${ctx.brand} ${ctx.adjective} ${ctx.noun}`),
   description: text(({ ctx }) =>
     `${ctx.adjective} ${ctx.noun} by ${ctx.brand}. Fits <most> jobs & lasts. Ref #${ctx.index}.`),
@@ -160,12 +146,10 @@ export const KINDS = {
   color: text(({ rand }) => pick(rand, COLORS)),
   size: text(({ rand }) => pick(rand, SIZES)),
 
-  // url
   link: { gen: ({ ctx }) => `https://example.test/p/${ctx.index}`, bad: () => "not a url" },
   imageLink: { gen: ({ ctx }) => `https://cdn.example.test/i/${ctx.index}.jpg`, bad: () => "://broken" },
   additionalImage: { gen: ({ ctx, rand }) => `https://cdn.example.test/i/${ctx.index}-${Math.floor(rand() * 9)}.jpg`, bad: () => "://broken" },
 
-  // geo — all read the row context, so they agree with each other
   countryCode: text(({ ctx }) => ctx.country),
   countryCode3: text(({ ctx }) => ctx.country3),
   countryName: text(({ ctx }) => ctx.countryName),
@@ -173,29 +157,24 @@ export const KINDS = {
   locale: text(({ ctx }) => ctx.locale),
   language: text(({ ctx }) => ctx.language),
 
-  // price — one amount, many renderings of it
   priceDot: price(PRICE.dot),
   priceComma: price(PRICE.comma),
   priceSpaced: price(PRICE.spaced),
   priceIso: price(PRICE.iso),
   priceSymbolPre: price(PRICE.symbolPre),
   priceSymbolPost: price(PRICE.symbolPost),
-  /** Symbol placed the way this row's locale places it. */
   priceLocale: price(PRICE.locale),
   priceCents: price(PRICE.cents),
   /** A different format every row. The torture case for coerce.ts. */
   priceMessy: price((a) => PRICE_VARIANTS[Math.floor(a.rand() * PRICE_VARIANTS.length)]!(a)),
 
-  // enum
   availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: () => "maybe" },
-  /** yes/no/ja/nej/1/0 — how half the networks express the same field. */
   availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: () => "maybe" },
   /** A different spelling, language and casing every row, plus bare quantities. */
   availabilityMessy: {
     gen: ({ rand }) => {
       const r = rand();
       if (r >= 0.2) return pick(rand, AVAILABILITY_WORDS);
-      // Grouped half the time: "1 234 units" is what a digits-only coercer misses.
       const qty = String(Math.floor(rand() * 5000));
       return r < 0.1 ? qty : qty.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
     },
@@ -205,19 +184,17 @@ export const KINDS = {
   gender: { gen: ({ rand }) => pick(rand, GENDERS), bad: () => "yes" },
   ageGroup: { gen: ({ rand }) => pick(rand, AGE_GROUPS), bad: () => "old" },
 
-  // numeric
   stock: num(({ rand }) => String(Math.floor(rand() * 5000))),
   weightKg: num(({ ctx, rand }) => (Math.floor(rand() * 5000) / 100).toFixed(2).replace(".", ctx.decimalSep)),
   vatRate: num(({ ctx }) => ctx.vatRate.toFixed(2)),
 
-  // time — fixed epoch base, never Date.now(): output must stay reproducible
+  // Fixed epoch base, never Date.now(): output must stay reproducible.
   updatedAt: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 1000).toISOString(), bad: () => "not-a-date" },
   updatedAtEpoch: { gen: ({ ctx }) => String(1_750_000_000 + ctx.index), bad: () => "yesterday" },
   availabilityDate: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 86_400_000).toISOString(), bad: () => "soon" },
-  /** Merchant Center window: "start / end", offset zones, no seconds. */
+  /** Merchant Center window: "2025-06-15T15:06+0100 / ...", no seconds. */
   availabilityDateRange: {
     gen: ({ ctx }) => {
-      // "2025-06-15T15:06" — minutes, no seconds, then a compact offset.
       const at = (d: number) => `${new Date(1_750_000_000_000 + d).toISOString().slice(0, 16)}+0100`;
       return `${at(ctx.index * 86_400_000)} / ${at((ctx.index + 7) * 86_400_000)}`;
     },

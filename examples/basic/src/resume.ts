@@ -4,9 +4,8 @@
 //   pnpm example:resume
 //
 // A checkpoint is both halves of `{ rowsRead, source.etag }`, and the sink has
-// both — so a real importer writes them in the same transaction as the batch.
-// Kept in a local here. Nothing stats the feed first: the etag arrives with the
-// body that produced the rows, which is the only version it can honestly pin.
+// both — a real importer writes them in the same transaction as the batch. The
+// etag arrives with the body that produced the rows, so nothing stats first.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
@@ -52,9 +51,8 @@ try {
 const resumedFrom = checkpoint;
 const report = await importFrom(resumedFrom);
 
-// Off by -n and the resume replays n rows; off by +n and it skips them. Either
-// way this sum stops being ROWS, which is why counting is enough and no set of
-// seen ids is needed.
+// Off by -n replays n rows, off by +n skips them: either way the sum stops
+// being ROWS, so counting is enough and no set of seen ids is needed.
 const read = resumedFrom.rows + report.rows;
 console.log(
   read === ROWS

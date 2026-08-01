@@ -20,14 +20,12 @@ test("upsert inserts once, then writes only what changed", () => {
   assert.equal(store.upsert([product("a"), product("b")]), 2);
   assert.equal(store.count(), 2);
 
-  // The claim the whole hash column exists for.
   assert.equal(store.upsert([product("a"), product("b")]), 0);
 
   assert.equal(store.upsert([product("a", { stock: 4 }), product("b")]), 1);
   assert.equal(store.count(), 2);
 
-  // An array is one column, so a changed image has to move the hash too —
-  // JSON.stringify is what makes that true, and a `.join()` would not.
+  // An array is one column, so a changed image has to move the hash too.
   assert.equal(store.upsert([product("a", { stock: 4, images: ["https://example.test/z.jpg"] })]), 1);
 
   store.close();

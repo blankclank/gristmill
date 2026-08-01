@@ -1,5 +1,4 @@
-// Structured logger. Zero deps and no `node:` import — `console` and
-// `process.env` are globals.
+// Zero deps and no `node:` import — `console` and `process.env` are globals.
 
 export const LEVELS = ["trace", "debug", "info", "warn", "error", "silent"] as const;
 export type Level = (typeof LEVELS)[number];
@@ -10,10 +9,7 @@ export type Fields = Record<string, unknown>;
 
 export interface Logger {
   readonly level: Level;
-  /**
-   * Cheap check before building a fields object. The hot path must not pay for
-   * logs it won't emit: `if (log.enabled("trace")) log.trace(...)`.
-   */
+  /** Guard before building a fields object: `if (log.enabled("trace")) log.trace(...)`. */
   enabled(level: Level): boolean;
   child(bindings: Fields): Logger;
   trace(msg: string, fields?: Fields): void;
@@ -28,9 +24,8 @@ export type LoggerOptions = {
   /** Human-readable output. Defaults to on when stdout is a TTY. */
   pretty?: boolean;
   bindings?: Fields;
-  /** Where lines go. Default stdout — logs are a stream, not a file. */
+  /** Where lines go. Default stdout. */
   sink?: (line: string) => void;
-  /** Injectable so tests get stable output. */
   now?: () => Date;
 };
 
@@ -92,7 +87,6 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
   };
 }
 
-/** Discards everything. For tests and library defaults. */
 export const noopLogger: Logger = {
   level: "silent",
   enabled: () => false,

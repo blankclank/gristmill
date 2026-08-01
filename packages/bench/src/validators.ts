@@ -21,7 +21,6 @@ import { makeRow, parseFields } from "@gristmill/fixtures";
 const ROWS = 200_000;
 const REPEATS = 5;
 
-// The shape from examples/basic — the one a real feed row becomes.
 type Product = {
   id: string;
   title: string;
@@ -30,13 +29,10 @@ type Product = {
   stock: number;
 };
 
-// ---------------------------------------------------------------- inputs
-
 const schema = parseFields("id,title,price:priceLocale,currency,stock");
 const inputs: unknown[] = [];
 for (let i = 0; i < ROWS; i++) {
-  // 1 in 1000 invalid, same ratio the example runs. A validator that only ever
-  // sees valid input is not being measured on the branch that matters.
+  // 1 in 1000 invalid, same ratio the example runs: the reject branch counts.
   const row = makeRow(schema, i, 1, i % 1000 === 0);
   inputs.push({
     id: row.id,
@@ -47,9 +43,6 @@ for (let i = 0; i < ROWS; i++) {
   });
 }
 
-// ---------------------------------------------------------------- validators
-
-/** What examples/basic ships today. */
 const handWritten: StandardSchemaV1<unknown, Product> = {
   "~standard": {
     version: 1,
@@ -116,8 +109,6 @@ const zod = z.object({
   stock: z.number().int(),
 });
 
-// ---------------------------------------------------------------- run
-
 type Candidate = { name: string; schema: StandardSchemaV1<unknown, unknown> };
 
 const candidates: Candidate[] = [
@@ -164,7 +155,6 @@ for (const r of results.sort((a, b) => b.opsPerSec - a.opsPerSec)) {
   );
 }
 
-// Every candidate must reject the same rows, or the comparison is meaningless.
 const accepted = new Set(results.map((r) => r.ok));
 if (accepted.size !== 1) {
   console.log(`\nWARNING: candidates disagree on what is valid: ${[...accepted].join(", ")}`);

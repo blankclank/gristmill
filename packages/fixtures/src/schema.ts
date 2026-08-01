@@ -6,11 +6,7 @@ export type Field = {
   kind: Kind;
   /** Set by `kind[n]`: the field emits n values instead of one. */
   count?: number;
-  /**
-   * One entry per emitted value: its flat column name and its rng salt. Salted
-   * by name so a field's rng never depends on its position in the list, and a
-   * repeat never depends on how many repeats were asked for.
-   */
+  /** Salted by name, so a field's rng never depends on its position in the list. */
   columns: { name: string; salt: number }[];
 };
 
@@ -20,10 +16,7 @@ export type Schema = Field[];
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 export const isName = (s: string): boolean => NAME_RE.test(s);
 
-/**
- * `nest` walks a dotted name by indexing a plain object, so `?fields=__proto__.x:id`
- * would write onto Object.prototype and corrupt every row after it.
- */
+/** `nest` indexes a plain object, so `?fields=__proto__.x:id` would poison every row. */
 const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
 
 /** `additionalImage[3]`. Bounded because the count arrives in a URL. */
@@ -33,9 +26,8 @@ const MAX_COUNT = 100;
 /**
  * `fields=id,title,net:priceDot,img:additionalImage[3]` -> a schema.
  *
- * Entry syntax: `[name ":"] kind [ "[" count "]" ]`. Unknown kinds are an
- * error, not a guess. A dotted name nests in JSON and XML and stays literal in
- * CSV, which is what real exports of the same feed look like.
+ * Entry syntax: `[name ":"] kind [ "[" count "]" ]`. Unknown kinds are an error,
+ * not a guess. A dotted name nests in JSON and XML and stays literal in CSV.
  */
 export function parseFields(spec: string): Schema {
   const fields = spec
@@ -69,24 +61,21 @@ export function parseFields(spec: string): Schema {
         count === undefined
           ? [{ name, salt: saltOf(name) }]
           : Array.from({ length: count }, (_, i) => ({
-              // CSV has no repetition, so a repeat becomes its own column.
-              name: `${name}_${i}`,
+              name: `${name}_${i}`, // CSV has no repetition
               salt: saltOf(`${name}_${i}`),
             }));
       return { name, kind, ...(count === undefined ? {} : { count }), columns };
     });
 
   if (!fields.length) throw new Error("fields is empty");
-  // Checked on the flat columns, not the field names: `img:additionalImage[3]`
-  // and `img_0:id` have distinct names and both emit an `img_0` column, which
-  // would put four headers on a three-value row.
+  // On the flat columns: `img:additionalImage[3]` and `img_0:id` are distinct
+  // names both emitting an `img_0` column.
   const names = columnsOf(fields);
   const dupes = names.filter((n, i, all) => all.indexOf(n) !== i);
   if (dupes.length) throw new Error(`duplicate field name: ${dupes[0]}`);
 
-  // `shipping` and `shipping.price` pass the check above, then one vanishes
-  // from every nesting format — `nest` cannot make `shipping` a string and an
-  // object at once, while CSV keeps both. The two renderings would disagree.
+  // `shipping` and `shipping.price` pass the check above, then disagree between
+  // formats — `nest` cannot make `shipping` a string and an object at once.
   const paths = new Set(fields.map((f) => f.name));
   for (const f of fields) {
     const path = f.name.split(".");
@@ -106,10 +95,7 @@ export const columnsOf = (schema: Schema): string[] =>
 
 export type Nested = { [key: string]: string | string[] | Nested };
 
-/**
- * Flat row -> the shape a nesting format wants. Driven off the schema, not the
- * row's keys, so a dot inside a value is never mistaken for structure.
- */
+/** Driven off the schema, not the row's keys, so a dot inside a value stays a dot. */
 export function nest(schema: Schema, row: Row): Nested {
   const out: Nested = {};
   for (const f of schema) {
@@ -130,7 +116,7 @@ export function nest(schema: Schema, row: Row): Nested {
 }
 
 export const PRESETS = {
-  /** The original 13 columns. Still the default so existing feeds keep working. */
+  /** The default, so existing feed URLs keep working. */
   legacy:
     "id,sku,title,description,brand,category,price:priceLocale,currency,stock,ean,url:link,image:imageLink,updatedAt",
   /** GMC's core set: the two shapes a flat feed can't express, nested and repeated. */
@@ -150,8 +136,8 @@ export const isPreset = (s: string): s is PresetName => s in PRESETS;
 export const defaultSchema = (): Schema => parseFields(PRESETS.legacy);
 
 /**
- * One row. Pure over (schema, index, seed): each field draws from its own salted
- * stream, so adding or removing a field never shifts another field's value.
+ * Pure over (schema, index, seed): each field draws from its own salted stream,
+ * so adding or removing a field never shifts another field's value.
  */
 export function makeRow(schema: Schema, index: number, seed: number, defective = false): Row {
   const ctx = rowCtx(index, seed);

@@ -1,10 +1,6 @@
 // Interfaces only. No imports, and no `node:` anything.
 
-/**
- * What a reader needs to open a source. No `kind`: the caller picked the
- * adapter, so repeating which one at every call site says nothing. `IngestJob`
- * carries it, because a router reading an envelope does have to choose.
- */
+/** No `kind`: the caller already picked the adapter. `IngestJob` carries one. */
 export type SourceRef = {
   uri: string;
   /** Pins the object version. Set it from a checkpoint; a resume splices two files without it. */
@@ -26,11 +22,7 @@ export type SourceOpen = {
 };
 
 export interface SourceReader {
-  /**
-   * Metadata without a body, for deciding whether to open at all — the cron
-   * poller in DESIGN.md diffing etags against what it already imported. A
-   * reader that is about to read wants `open`, which brings its own.
-   */
+  /** Metadata without a body, for deciding whether to open at all. `open` brings its own. */
   stat(ref: SourceRef): Promise<SourceStat>;
   /** Throws RangeUnsupported if a range was asked for and the source ignored it. */
   open(ref: SourceRef, range?: { start: number; end?: number }): Promise<SourceOpen>;

@@ -1,8 +1,6 @@
 // Subject under test: this generator, not coerceStock. Same property as
-// prices.test.ts, same reason it lives here — every availability shape we can
-// emit has to be readable by the production coercer, and only the generator
-// knows what it can actually produce. A thirteenth spelling added to
-// AVAILABILITY_WORDS in a language nobody wired up fails here, not in review.
+// prices.test.ts — a spelling added to AVAILABILITY_WORDS in a language nobody
+// wired up fails here, not in review.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,8 +25,6 @@ test("every availability kind coerces to a known status", () => {
     }
   }
 
-  // Every word in the pool got drawn, so the assertion above covered all of
-  // them rather than the handful a smaller sample happened to hit.
   assert.ok(seen.size > 20, `only ${seen.size} distinct words drawn`);
 });
 

@@ -1,14 +1,9 @@
-// Subject under test: this generator, not coerceMoney.
+// Subject under test: this generator, not coerceMoney. The property is "every
+// money shape we can emit is readable by the production coercer" — the
+// regression coerce.test.ts structurally cannot catch, since its literals only
+// know what was written by hand on the day.
 //
-// The property is "every money shape we can emit is readable by the production
-// coercer" — which is what makes the generated data realistic rather than merely
-// plausible. It catches the regression coerce.test.ts structurally cannot: a new
-// price kind, or a new locale (Switzerland groups with apostrophes: 1'299.00),
-// that the coercer has never seen. Those literals only know what was written by
-// hand on the day; this knows what the generator can actually produce.
-//
-// It lives here because fixtures depends on @gristmill/coerce. The reverse would
-// be a cycle, and the failing subject would still be this generator.
+// Here rather than in coerce because fixtures depends on @gristmill/coerce.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -62,12 +57,10 @@ test("the locale rendering coerces in every country in the pool", () => {
     seen.add(row.countryCode!);
     const m = coerceMoney(row.loc!);
     assert.notEqual(m, null, `${row.countryCode} ${row.loc}`);
-    // Digits in, digits out — coercion must not invent or lose any. Compared as
-    // numbers because "$0.06" -> "006" -> 6.
     assert.equal(m!.minor, Number(row.loc!.replace(/\D/g, "")));
   }
-  // Exact, on purpose: adding a locale should fail here until someone confirms
-  // the coercer can read the way that country writes money.
+  // Exact on purpose: adding a locale fails here until someone confirms the
+  // coercer reads the way that country writes money.
   assert.equal(seen.size, 6);
 });
 

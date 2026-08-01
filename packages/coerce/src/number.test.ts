@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { coerceInt } from "./number.ts";
 
 test("the holes Number() leaves open", () => {
-  // Every one of these is 0 under `Number`, and `Number.isInteger(0)` is true —
-  // so a missing column validates as "0 in stock" instead of failing the row.
+  // All 0 under `Number`, and `Number.isInteger(0)` is true, so a missing column
+  // validates as "0 in stock" instead of failing the row.
   assert.equal(coerceInt(""), undefined);
   assert.equal(coerceInt("   "), undefined);
   assert.equal(coerceInt(null), undefined);
   assert.equal(coerceInt(undefined), undefined);
-  // And these are numbers no feed ever meant to send.
   assert.equal(coerceInt("0x10"), undefined); // Number -> 16
   assert.equal(coerceInt("1e3"), undefined); // Number -> 1000
   assert.equal(coerceInt("Infinity"), undefined);

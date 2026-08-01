@@ -3,8 +3,7 @@
 //   node packages/bench/src/readahead.ts <url>
 //
 // Run by `bench:memory` as a child. The consumer is rate-limited, not merely
-// bursty: one that keeps up never exposes this, which is why every parser
-// measurement in memory.ts reads clean, and why no test in the suite covers it.
+// bursty: one that keeps up never exposes this, which is why no test covers it.
 
 import { httpSource } from "@gristmill/sources";
 

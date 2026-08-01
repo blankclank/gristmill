@@ -46,7 +46,6 @@ test("bytes target and chunk size", async () => {
 test("bad rows fail validation but keep the document parseable", async () => {
   const jsonl = (await feedText({ rows: 500, bad: 0.2, format: "jsonl" })).trimEnd().split("\n");
   const parsed = jsonl.map((l) => JSON.parse(l)); // every line still valid JSON
-  // Each kind supplies its own bad value: prices "n/a", numerics "TWO", dates "not-a-date".
   const invalid = parsed.filter((p) => p.price === "n/a").length;
   assert.ok(invalid > 50, `${invalid} invalid rows`);
   assert.equal(parsed.filter((p) => p.stock === "TWO").length, invalid);
@@ -100,8 +99,8 @@ test("server: params, gzip, errors", async () => {
   assert.ok(res.headers.get("content-type")!.startsWith("text/tab-separated-values"));
   assert.equal((await res.text()).trimEnd().split("\n").length, 11);
 
-  // An object, not an encoding: content-encoding here would make fetch undo the
-  // compression in transit and the caller would never see a gzip byte.
+  // An object, not an encoding: content-encoding here would have fetch undo the
+  // compression in transit.
   const gz = handle(new Request("http://x/feed?rows=10&gzip=1"));
   assert.equal(gz.headers.get("content-encoding"), null);
   assert.equal(gz.headers.get("content-type"), "application/gzip");

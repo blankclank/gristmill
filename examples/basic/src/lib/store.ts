@@ -4,21 +4,16 @@ import type { productSchema } from "./product.ts";
 
 type Product = z.output<typeof productSchema>;
 
-/**
- * The SQLite sink. No port and no package: `sink(batch, ctx)` is already the
- * seam. `node:sqlite` ships with the runtime, so there is nothing to abstract.
- */
 export type Store = Disposable & {
-  /** One transaction. Returns rows that were inserted or actually changed. */
+  /** One transaction. Returns rows inserted or actually changed. */
   upsert(batch: Product[]): number;
   count(): number;
   close(): void;
 };
 
 /**
- * Change detection, not integrity: a collision costs one missed update, not a
- * corrupt row, and a digest per row of 40 GB costs more than this does. 53 bits
- * of cyrb53.
+ * Change detection, not integrity: a collision costs one missed update, and 53
+ * bits of cyrb53 beats a digest per row of 40 GB.
  *
  * ponytail: if a missed update is ever unacceptable, this becomes
  * `createHash("sha256")` and the import gets slower — the knob is right here.
@@ -39,8 +34,8 @@ function rowHash(s: string): string {
 export function openStore(path: string): Store {
   const db = new DatabaseSync(path);
 
-  // The standard bulk-load pair. FULL buys durability against power loss, which
-  // a re-runnable import does not need.
+  // The bulk-load pair. FULL buys durability against power loss, which a
+  // re-runnable import does not need.
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA synchronous = NORMAL");
 
@@ -60,8 +55,7 @@ export function openStore(path: string): Store {
 
   /**
    * Idempotency is the WHERE clause: an unchanged row fails the predicate, so
-   * SQLite writes nothing and `changes` skips it. In application code this would
-   * be a SELECT per row.
+   * SQLite writes nothing and `changes` skips it. Otherwise a SELECT per row.
    */
   const upsertOne = db.prepare(`
     INSERT INTO products (id, title, price_minor, currency, stock, availability, updated_at, images, hash)
@@ -75,8 +69,6 @@ export function openStore(path: string): Store {
 
   const counter = db.prepare("SELECT count(*) AS n FROM products");
 
-  // Prepared once. `node:sqlite` has no `transaction()` helper, and re-parsing
-  // BEGIN/COMMIT once per batch is the cost this avoids.
   const begin = db.prepare("BEGIN");
   const commit = db.prepare("COMMIT");
   const rollback = db.prepare("ROLLBACK");
@@ -87,9 +79,9 @@ export function openStore(path: string): Store {
       let changed = 0;
       for (const p of batch) {
         const images = JSON.stringify(p.images);
-        // Exactly the written columns, in write order, so "hash matches" and "row
-        // unchanged" cannot drift. NUL-separated: a space can appear inside a title
-        // and shift the field boundaries into a different row's hash.
+        // Exactly the written columns, in write order, so "hash matches" and
+        // "row unchanged" cannot drift. NUL-separated because a title can
+        // contain a space and shift the field boundaries.
         const hash = rowHash(
           `${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
             `${p.availability}\0${p.updatedAt}\0${images}`,
@@ -103,8 +95,6 @@ export function openStore(path: string): Store {
       commit.run();
       return changed;
     } catch (e) {
-      // SQLite rolls back on its own for some failures, and then ROLLBACK throws
-      // over the top of the real error.
       try {
         rollback.run();
       } catch {}
@@ -117,7 +107,6 @@ export function openStore(path: string): Store {
     upsert,
     count: () => Number((counter.get() as { n: number }).n),
     close,
-    // So `using store = openStore(path)` closes it when an import throws.
     [Symbol.dispose]: close,
   };
 }

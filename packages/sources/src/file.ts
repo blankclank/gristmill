@@ -15,15 +15,15 @@ const pathOf = (uri: string) => (uri.startsWith("file:") ? fileURLToPath(uri) : 
 async function statOf(path: string): Promise<SourceStat & { size: number }> {
   const s = await fileStat(path);
   // fs.stat is happy with a directory; createReadStream only complains once
-  // someone reads it, which is halfway through the run.
+  // someone reads it, halfway through the run.
   if (!s.isFile()) throw new Error(`not a file: ${path}`);
-  // A file has no etag, and without one SourceChanged can never fire.
+  // A synthetic etag: without one SourceChanged can never fire.
   return { size: s.size, etag: `${s.size}:${s.mtimeMs}`, acceptsRanges: true };
 }
 
 /**
- * SourceReader over the local filesystem. No RangeUnsupported: a file always
- * has ranges, which is what makes this the cheapest place to build resume.
+ * No RangeUnsupported: a file always has ranges, which makes this the cheapest
+ * place to build resume.
  *
  * ponytail: no directory or glob handling. One path, one feed.
  */
@@ -43,7 +43,7 @@ export function fileSource(): SourceReader {
       }
 
       // `end` is inclusive here and in an HTTP Range header, so both adapters
-      // answer the same offsets with the same bytes.
+      // answer the same offsets alike.
       const node = createReadStream(path, range && { start: range.start, end: range.end });
       return { stream: Readable.toWeb(node), stat };
     },

@@ -1,14 +1,9 @@
-// Compression is transport, not syntax — a parser is handed bytes and has no
-// business knowing they arrived squeezed. That is why this is here and not in
+// Compression is transport, not syntax — which is why this is here and not in
 // @gristmill/parsers, where `encoding` lives.
 
 export type Decompress = "gzip" | "deflate" | "deflate-raw";
 
-/**
- * Named format, or gzip whenever the bytes say so. Deflate has to be named: it
- * has no header to recognise, so detecting it would be a guess rather than a
- * read.
- */
+/** Named format, or gzip whenever the bytes say so. Deflate has no header to detect. */
 export async function decompressed(
   s: ReadableStream<Uint8Array>,
   how?: Decompress,
@@ -16,8 +11,8 @@ export async function decompressed(
   if (how !== undefined) return s.pipeThrough(new DecompressionStream(how));
 
   const reader = s.getReader();
-  // Keep reading until two bytes exist: `chunkBytes` may be 1, and a short first
-  // chunk must not read as "not gzipped".
+  // Until two bytes exist: `chunkBytes` may be 1, and a short first chunk must
+  // not read as "not gzipped".
   const head: Uint8Array[] = [];
   const peek = new Uint8Array(2);
   let at = 0;

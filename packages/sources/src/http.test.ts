@@ -26,16 +26,12 @@ test("stat: chunked source reports no size, no ranges", async () => {
 });
 
 test("open: the stat comes back with the body, so nobody needs a HEAD", async () => {
-  // The whole reason open returns one: run() would otherwise pay a second round
-  // trip to learn what the response headers already said.
   const { stream, stat } = await src.open({ uri: uri("bytes=100000") });
   await stream.cancel();
   assert.deepEqual(stat, await src.stat({ uri: uri("bytes=100000") }));
 });
 
 test("open: a ranged stat reports the object's size, not the slice's", async () => {
-  // content-length on a 206 is the slice. Reporting it as the size would make a
-  // resumed run think the feed shrank to whatever is left of it.
   const { stream, stat } = await src.open({ uri: uri("bytes=50000") }, { start: 20_000 });
   await stream.cancel();
   assert.equal(stat.size, 50_000);
@@ -43,9 +39,7 @@ test("open: a ranged stat reports the object's size, not the slice's", async () 
 });
 
 test("open: a 206 that won't name the total reports no size, not the slice's", async () => {
-  // `bytes 0-99/*` is legal and means "partial, total unknown". Falling back to
-  // content-length there reports 100 bytes for a file of unknown size — the same
-  // shrinking-feed lie as above, arrived at from the other direction. The fixture
+  // `bytes 0-99/*` is legal and means "partial, total unknown". The fixture
   // can't produce it, so this one brings its own server.
   const odd = await serve(
     () =>
@@ -85,11 +79,8 @@ test("open: ranged reads splice back into the whole file", async () => {
 });
 
 test("open: range against a no-Range server throws instead of restarting silently", async () => {
-  // The dangerous case: server returns 200 + full body, caller thinks it got
-  // bytes from the offset, every row before it lands twice.
   const ref = { uri: uri("rows=1000") } as const;
   await assert.rejects(src.open(ref, { start: 5000 }), RangeUnsupported);
-  // Same source without a range is fine — degrade to restart-from-zero.
   assert.ok((await drain(await src.open(ref))).byteLength > 0);
 });
 
@@ -108,21 +99,16 @@ test("open: etag mismatch is refused, match is served", async () => {
 test("open: a weak etag is still a guard, without asking for a 412", async () => {
   // RFC 9110 13.1.1 makes If-Match a strong comparison, so sending a weak tag
   // asks a compliant origin to refuse every time — and nginx weakens etags on
-  // gzip, so the feeds most worth resuming are exactly the ones carrying one.
-  // Sending it is what breaks; comparing the response ourselves is what works.
+  // gzip, so the feeds most worth resuming are the ones carrying one.
   const ref = { uri: uri("bytes=1000&etag=weak") } as const;
   const { etag } = await src.stat(ref);
   assert.ok(etag?.startsWith('W/'), `fixture served a strong etag: ${etag}`);
 
-  // The matching case would 412 if we had pinned it in the header.
   assert.equal((await drain(await src.open({ ...ref, etag }))).byteLength, 1000);
-  // And a stale one is still caught, by the response rather than the server.
   await assert.rejects(src.open({ ...ref, etag: 'W/"stale"' }), SourceChanged);
 });
 
 test("open: the fixture refuses a weak If-Match, the way a real origin does", async () => {
-  // Guards the guard: if the fixture ever went back to string equality, the
-  // test above would pass for the wrong reason.
   const res = await fetch(uri("bytes=1000&etag=weak"), {
     headers: { "if-match": (await src.stat({ uri: uri("bytes=1000&etag=weak") })).etag! },
   });
@@ -135,14 +121,11 @@ test("open: server error surfaces", async () => {
 });
 
 test("open: a feed that dies mid-body fails the read instead of ending short", async () => {
-  // `abortAt` errors the fixture stream after N bytes, and the server has to
-  // destroy the socket rather than end cleanly. A short-but-clean body is the
-  // dangerous shape: the caller reads 20 KB of a 200 KB feed, sees `done`, and
-  // records a successful import that silently dropped 90% of the rows.
+  // Short-but-clean is the dangerous shape: 20 KB of a 200 KB feed, `done`, and
+  // a successful import that dropped 90% of the rows.
   //
-  // `chunk` is small so the abort lands mid-body. At the default 64 KB the very
-  // first pull already exceeds abortAt and the socket dies before the headers
-  // flush, which fails `open()` instead — also loud, but a different path.
+  // `chunk` is small so the abort lands mid-body. At the default 64 KB the first
+  // pull exceeds abortAt and `open()` fails instead — a different path.
   const ref = { uri: uri("bytes=200000&abortAt=20000&chunk=4096") } as const;
   await assert.rejects(drain(await src.open(ref)));
 });
@@ -167,7 +150,6 @@ test("headers ride on both verbs, and the per-call ones win", async () => {
     assert.equal(seen.HEAD?.get("authorization"), "Bearer t");
     assert.equal(seen.GET?.get("authorization"), "Bearer t");
     assert.equal(seen.GET?.get("user-agent"), "gristmill");
-    // A static range header overriding the caller's would resume at the wrong offset.
     assert.equal(seen.GET?.get("range"), "bytes=5-");
   } finally {
     await echo.close();
@@ -175,9 +157,6 @@ test("headers ride on both verbs, and the per-call ones win", async () => {
 });
 
 test("open: a gzipped object arrives compressed, a gzipped encoding does not", async () => {
-  // The distinction `decompress` exists for. undici undoes content-encoding
-  // before the adapter sees a byte, so only the object reaches core as gzip —
-  // and a test that used the wrong one would prove nothing but that fetch works.
   const object = await drain(await src.open({ uri: uri("rows=100&gzip=1") }));
   assert.deepEqual([object[0], object[1]], [0x1f, 0x8b]);
 

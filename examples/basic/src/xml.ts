@@ -5,8 +5,6 @@
 //   LOG_LEVEL=debug pnpm example:xml
 //
 // Diff this against csv.ts: two imported names differ and nothing else does.
-// That is the whole claim — one Product schema per store, one normalize per feed
-// shape, and product.ts holds both normalizers side by side.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";

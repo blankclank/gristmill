@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// Which CSV and XML parser, and is writing our own worth it? Published numbers
-// measure "parse this string"; the pipeline has 64 KB chunks and a flat-memory
-// promise, so that is what this measures. DESIGN.md has the results.
+// Which CSV and XML parser, and is writing our own worth it? Measured in 64 KB
+// chunks, the way the pipeline reads. DESIGN.md has the results.
 //
-// Streaming parsers only. PapaParse and csv-simple-parser need the whole
-// document in memory, which fails the hard constraint before throughput matters.
+// Streaming parsers only — PapaParse and csv-simple-parser buffer the whole
+// document, failing the hard constraint before throughput matters.
 //
 //   pnpm bench:parsers
 
@@ -27,8 +26,6 @@ const CHUNK = 64 * 1024; // what an HTTP body actually hands over
 
 type Row = Record<string, string>;
 
-// ---------------------------------------------------------------- inputs
-
 const bytesOf = async (s: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(s).arrayBuffer());
 
 const csvBytes = await bytesOf(feed({ rows: ROWS }));
@@ -38,8 +35,6 @@ const decoder = new TextDecoder();
 function* chunks(bytes: Uint8Array): Generator<Uint8Array> {
   for (let at = 0; at < bytes.byteLength; at += CHUNK) yield bytes.subarray(at, at + CHUNK);
 }
-
-// ---------------------------------------------------------------- candidates
 
 type Candidate = { name: string; run: () => Promise<number> | number };
 
@@ -51,7 +46,7 @@ const bytesStream = (bytes: Uint8Array) =>
     },
   });
 
-/** Drain a shipped parser and count the rows that carry an id. */
+/** Count the rows that carry an id. */
 async function countOurs(rows: ReadableStream<{ id?: unknown }>): Promise<number> {
   let n = 0;
   const r = rows.getReader();
@@ -91,8 +86,6 @@ const csvCandidates: Candidate[] = [
       let n = 0;
       const text = decoder.decode(csvBytes.subarray(0, CHUNK));
       const parser = initParser(inferSchema(text));
-      // onData per row, so nothing accumulates — the streaming comparison would
-      // be meaningless if uDSV were quietly building the whole array.
       const onRow = (row: Row) => {
         if (row.id) n++;
       };
@@ -105,21 +98,16 @@ const csvCandidates: Candidate[] = [
   },
 ];
 
-// ---------------------------------------------------------------- XML
-
 const wasm = await readFile(fileURLToPath(import.meta.resolve("sax-wasm/lib/sax-wasm.wasm")));
 
+// Every entry but ours only counts tags and throws the document away, so they
+// are all being flattered.
 const xmlCandidates: Candidate[] = [
-  // Ours builds the rows as well. Every other entry here only counts tags and
-  // throws the document away, so they are all being flattered: the honest
-  // comparison is ours against a tags-only number, and it still wins all but
-  // one of them.
   { name: "ours (shipping)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
 
   {
-    // What ours replaced, and correct — the reason to leave was allocation, not
-    // behaviour: an object per element and a string per text fragment, which
-    // packages/bench/src/memory.ts saw as peak RSS climbing with feed length.
+    // Correct, but allocates an object per element and a string per text
+    // fragment — memory.ts saw that as peak RSS climbing with feed length.
     name: "saxes (replaced), tags only",
     run: () => {
       let n = 0;
@@ -136,10 +124,8 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    // Faster than saxes and unusable: in xmlMode it still applies HTML error
-    // recovery, so `<item><title>dangling<item>` is repaired by inventing the
-    // close tags (id,id,item,title,item,feed) instead of failing. A corrupt
-    // feed would yield plausible rows with silently wrong nesting.
+    // Faster than saxes and unusable: xmlMode still applies HTML error recovery,
+    // so a corrupt feed yields plausible rows with silently wrong nesting.
     name: "htmlparser2, tags only",
     run: () => {
       let n = 0;
@@ -160,10 +146,8 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    // The fastest thing measured here and the least usable: it does not decode
-    // entities (`Steel &amp; Oak` and `caf&#233;` arrive raw), hands attributes
-    // back as an unparsed string, and on malformed input it neither errors nor
-    // finishes — the run hangs.
+    // Fastest here and least usable: no entity decoding, attributes handed back
+    // unparsed, and malformed input hangs instead of erroring.
     name: "saxophone, tags only",
     run: () =>
       new Promise<number>((resolve, reject) => {
@@ -201,8 +185,6 @@ const xmlCandidates: Candidate[] = [
   },
 ];
 
-// ---------------------------------------------------------------- run
-
 async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
   const t = performance.now();
   const rows = await c.run();
@@ -226,8 +208,6 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   results.sort((a, b) => a.ms - b.ms);
   const fastest = results[0]!.ms;
   console.log(`\n${title} — ${ROWS.toLocaleString()} rows, ${mb.toFixed(0)} MB, best of ${REPEATS}\n`);
-  // Widths kept next to the row that uses them, because the header drifted out
-  // of alignment the first time a candidate got a longer name.
   console.log(
     `${"parser".padEnd(28)} ${"rows/sec".padStart(10)} ${"MB/sec".padStart(10)} ` +
       `${"ms".padStart(8)} ${"vs best".padStart(8)} ${"rows".padStart(9)}`,

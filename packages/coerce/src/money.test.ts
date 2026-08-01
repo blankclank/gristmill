@@ -6,7 +6,6 @@ import { exponentOf, symbolOf } from "./currency.ts";
 const minor = (s: string, opts?: Parameters<typeof coerceMoney>[1]) => coerceMoney(s, opts)?.minor;
 
 test("the eight fixture renderings of the same amount", () => {
-  // Every one of these is 1299.00 in some feed somewhere.
   assert.equal(minor("1299.00"), 129_900); // priceDot
   assert.equal(minor("1299,00"), 129_900); // priceComma
   assert.equal(minor("1 299,00"), 129_900); // priceSpaced
@@ -25,11 +24,10 @@ test("the last separator is the decimal one when both appear", () => {
 });
 
 test("a lone separator with three digits after it is grouping", () => {
-  // The genuinely ambiguous case. 1.299 is 1299 in Germany, and a price of
-  // 1.299 with three decimals is not a thing in a 2-decimal currency.
+  // 1.299 is 1299 in Germany, and three decimals is not a thing in a 2-decimal
+  // currency.
   assert.equal(minor("1.299"), 129_900);
   assert.equal(minor("1,299"), 129_900);
-  // One or two digits after it is a decimal fraction.
   assert.equal(minor("1.29"), 129);
   assert.equal(minor("1,29"), 129);
   assert.equal(minor("1.5"), 150);
@@ -59,7 +57,6 @@ test("currency comes from an ISO code, else a symbol, else the caller", () => {
   assert.equal(coerceMoney("£12.99")?.currency, "GBP");
   assert.equal(coerceMoney("12.99")?.currency, undefined);
   assert.equal(coerceMoney("12.99", { currency: "SEK" })?.currency, "SEK");
-  // An ISO code in the string beats the caller's guess.
   assert.equal(coerceMoney("12.99 USD", { currency: "SEK" })?.currency, "USD");
 });
 
@@ -74,14 +71,12 @@ test("negatives and finer-than-currency inputs", () => {
   assert.equal(minor("-1 299,00 zł"), -129_900);
   // Three trailing digits is grouping, so this is twelve thousand, not 13.00.
   assert.equal(minor("12.999"), 1_299_900);
-  // Four is unambiguously a fraction, and rounds rather than truncates:
-  // dropping the tail of 12.9999 is a worse answer than 13.00.
+  // Four is unambiguously a fraction, and rounds rather than truncates.
   assert.equal(minor("12.9999"), 1300);
   assert.equal(minor("12.9949"), 1299);
 });
 
 test("garbage returns null instead of throwing", () => {
-  // Bad rows are counted, not thrown on — exceptions cost a stack trace each.
   assert.equal(coerceMoney("n/a"), null);
   assert.equal(coerceMoney(""), null);
   assert.equal(coerceMoney(null), null);

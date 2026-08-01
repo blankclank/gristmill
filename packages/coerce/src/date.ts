@@ -1,12 +1,9 @@
-// "2016-02-24T11:07+0100 / 2016-02-29T23:07+0100" -> 1456308420000.
+// "2016-02-24T11:07+0100 / 2016-02-29T23:07+0100" -> 1456308420000. Epoch ms, not
+// a Date: one number per row, and never throws.
 //
-// Returns epoch milliseconds rather than a Date: one number per row instead of
-// one object, and it sorts and compares without unwrapping. Never throws.
-//
-// `Date.parse` alone is not enough on two counts: it is implementation-defined
-// for anything that isn't ISO 8601, so input is gated to ISO shapes first, and
-// a timestamp with no zone is read as *local* time — which would import the
-// same feed differently depending on where the importer runs.
+// `Date.parse` alone fails twice over: it is implementation-defined off ISO 8601,
+// so input is gated to ISO shapes first, and a zoneless timestamp reads as *local*
+// time — the same feed would import differently per host.
 
 /** ISO 8601 date, optionally with a time and optionally with a zone. */
 const ISO =
@@ -17,13 +14,12 @@ const EPOCH_MILLIS = /^\d{13}$/;
 
 export function coerceDate(input: string | number | null | undefined): number | undefined {
   if (input === null || input === undefined) return undefined;
-  // A number goes down the same path as its digits would: 1750000000 is seconds
-  // whether the parser handed it over quoted or not. Deciding the unit from the
-  // argument's type instead would put the two 55 years apart.
+  // A number takes the same path as its digits: deciding the unit from the
+  // argument's type would put quoted and unquoted 55 years apart.
   const raw = typeof input === "number" ? (Number.isFinite(input) ? String(input) : "") : input;
 
-  // Merchant Center availability windows are "start / end". The start is the
-  // date the field means; a caller that needs the window parses both halves.
+  // Merchant Center availability windows are "start / end"; the start is the
+  // date the field means.
   const slash = raw.indexOf("/");
   const s = (slash === -1 ? raw : raw.slice(0, slash)).trim();
   if (!s) return undefined;

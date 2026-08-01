@@ -7,15 +7,10 @@ import {
   type SourceStat,
 } from "@gristmill/core";
 
-/**
- * The object's shape, read off a response. Either verb: a GET already carries
- * everything a HEAD would have told us, which is why `open` returns one.
- */
+/** Either verb: a GET already carries everything a HEAD would have said. */
 function statOf(res: Response): SourceStat {
-  // On a 206 `content-length` is the slice, not the object. The total is the
-  // part after the slash in `content-range: bytes 0-19999/50000`, and a `*`
-  // there means the server won't name it — which is not the same as the slice
-  // being the whole file. Say "unknown" rather than "it shrank".
+  // On a 206 `content-length` is the slice; `*` for the total means unknown,
+  // which is not the same as "it shrank".
   const total = res.headers.get("content-range")?.split("/")[1];
   const size = total === "*" ? null : (total ?? res.headers.get("content-length"));
   return {
@@ -34,9 +29,8 @@ export type HttpSourceOptions = {
 };
 
 /**
- * SourceReader over plain HTTP. `open()` with a range throws RangeUnsupported
- * rather than silently returning the whole body from offset zero — that silent
- * case is the one that duplicates rows.
+ * `open()` with a range throws RangeUnsupported rather than silently returning
+ * the whole body from offset zero — the silent case duplicates rows.
  *
  * Nothing here bounds memory: undici's receive queue does, which is why the
  * node:http adapter that paused its socket was deleted. DESIGN.md.
@@ -74,13 +68,10 @@ export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
         throw new RangeUnsupported(ref.uri);
       }
       if (!res.ok) throw new Error(`GET ${ref.uri} -> ${res.status}`);
-      // Handed over as fetch produced it: capping the read is core's job, since
-      // every source has the problem. See `chunkBytes`.
       if (!res.body) throw new Error(`GET ${ref.uri} -> no body`);
 
       const stat = statOf(res);
-      // The guard that works whatever the server does with If-Match, weak tags
-      // included. The response already carries the etag, so it costs nothing.
+      // Works whatever the server does with If-Match, weak tags included.
       if (ref.etag !== undefined && stat.etag !== undefined && stat.etag !== ref.etag) {
         await res.body.cancel();
         throw new SourceChanged(ref.uri);

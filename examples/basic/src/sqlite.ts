@@ -6,12 +6,10 @@
 //   LOG_LEVEL=debug pnpm example:sqlite
 //
 // Pass 2 reads and validates the same bytes and writes nothing: the row hash
-// already matches, so the upsert's WHERE clause rejects it. That number at the
-// end is the whole idempotency claim.
+// matches, so the upsert's WHERE clause rejects it.
 //
-// A slow sink is the case that used to break bounded memory, when the response
-// body filled whether or not anyone read it — DESIGN.md. Watch RSS while this
-// runs; it should not track ROWS.
+// A slow sink is the case that used to break bounded memory — DESIGN.md. Watch
+// RSS while this runs; it should not track ROWS.
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";
@@ -21,7 +19,6 @@ import { csvProduct, productSchema } from "./lib/product.ts";
 import { csvFeed, startFixture } from "./lib/fixture.ts";
 import { openStore } from "./lib/store.ts";
 
-// The other examples have no knob; a sweep needs a fresh process per size.
 const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;
 const DB = "/tmp/gristmill-example.db";

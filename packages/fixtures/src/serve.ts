@@ -4,16 +4,15 @@ import { pipeline } from "node:stream/promises";
 import type { AddressInfo } from "node:net";
 
 export type Fixture = {
-  /** `http://localhost:<port>`, with the port the OS actually gave us. */
   origin: string;
   /** Drops live connections too — a stalled feed would otherwise hold the process. */
   close(): Promise<void>;
 };
 
 /**
- * Runs a `Request -> Response` handler on `node:http`. Body backpressure is the
- * point: `Readable.fromWeb` pulls the web stream on demand, so a throttled feed
- * throttles the generator rather than buffering ahead of the client.
+ * A `Request -> Response` handler on `node:http`. Backpressure is the point:
+ * `Readable.fromWeb` pulls on demand, so a throttled feed throttles the
+ * generator rather than buffering ahead of the client.
  *
  * ponytail: no request body. The fixture answers GET and HEAD; add one when
  * something needs to POST.
@@ -26,15 +25,14 @@ export function serve(
 ): Promise<Fixture> {
   const server = http.createServer((req, res) => void respond(handle, req, res));
 
-  // Every timeout off. A feed at `bps=2000` or `ttfb=30000` is a slow feed on
-  // purpose, and the default 300s request timeout would kill it as a stall.
+  // A feed at `bps=2000` or `ttfb=30000` is slow on purpose; the default 300s
+  // request timeout would kill it as a stall.
   server.timeout = 0;
   server.requestTimeout = 0;
   server.headersTimeout = 0;
   server.keepAliveTimeout = 0;
 
   return new Promise((ok, fail) => {
-    // Without this an in-use port kills the process instead of rejecting.
     server.once("error", fail);
 
     server.listen(port, host, () => {
@@ -71,8 +69,6 @@ async function respond(
   });
   res.writeHead(out.status, headers);
 
-  // HEAD keeps the headers and drops the body — including content-length, which
-  // is the whole reason `stat()` calls it.
   if (req.method === "HEAD" || out.body === null) {
     res.end();
     await out.body?.cancel();
@@ -82,8 +78,8 @@ async function respond(
   try {
     await pipeline(Readable.fromWeb(out.body), res);
   } catch {
-    // `abortAt` errors the feed mid-body. A clean `end()` here would look like a
-    // complete short response; destroying the socket is what the caller must see.
+    // `abortAt` errors the feed mid-body. A clean `end()` would look like a
+    // complete short response.
     res.destroy();
   }
 }

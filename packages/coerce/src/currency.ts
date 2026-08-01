@@ -1,6 +1,5 @@
-// ISO 4217 facts. Referenced by coerce.ts and by the fixture generator, so the
-// two can't disagree about what a currency is — a fixture that thinks JPY has
-// two decimals and a coercer that thinks it has none makes every test a lie.
+// ISO 4217 facts, shared with the fixture generator so the two can't disagree —
+// a fixture that thinks JPY has two decimals makes every test a lie.
 
 /** Currencies whose minor unit is not 1/100. Everything absent here is 2. */
 const MINOR_UNITS: Record<string, number> = {
@@ -19,10 +18,9 @@ export function exponentOf(currency?: string): number {
 }
 
 /**
- * Symbol -> currency code, longest first so "zł" wins before a bare "z" ever
- * could. Ambiguous by nature: "$" is a dozen currencies and "¥" is two, so this
- * is the most common reading rather than a fact. An ISO code in the string
- * always beats it.
+ * Symbol -> code, longest first so "zł" wins over a bare "z". Ambiguous by
+ * nature — "$" is a dozen currencies — so this is the commonest reading, not a
+ * fact. An ISO code in the string always beats it.
  */
 export const SYMBOLS: readonly (readonly [string, string])[] = [
   ["zł", "PLN"], ["Kč", "CZK"], ["kr", "SEK"], ["Ft", "HUF"], ["лв", "BGN"],
@@ -32,5 +30,5 @@ export const SYMBOLS: readonly (readonly [string, string])[] = [
 
 const BY_CODE = new Map(SYMBOLS.map(([symbol, code]) => [code, symbol]));
 
-/** The symbol a feed would print for this currency, if there is a common one. */
+/** The symbol a feed would print, if there is a common one. */
 export const symbolOf = (currency: string): string | undefined => BY_CODE.get(currency);

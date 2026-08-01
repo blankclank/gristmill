@@ -23,12 +23,9 @@ const REPEATS = 5;
 const fieldSchema = parseFields("id,title,price:priceLocale,currency,stock");
 const raw: Row[] = [];
 for (let i = 0; i < ROWS; i++) {
-  // Same 1-in-1000 invalid ratio as the example. A transform that never takes
-  // its failure branch is not being measured on the branch that matters.
+  // Same 1-in-1000 invalid ratio as the example: the failure branch counts.
   raw.push(makeRow(fieldSchema, i, 1, i % 1000 === 0));
 }
-
-// ------------------------------------------------- A: normalize, then assert
 
 /** What examples/basic ships. Unparseable -> undefined, the schema rejects it. */
 const normalize = (row: Row) => ({
@@ -47,13 +44,7 @@ const assertOnly = z.object({
   stock: z.int().nonnegative(),
 });
 
-// ------------------------------------------------- B: schema does both, rules inlined
-
-/**
- * Price needs the row's currency for its exponent, so it can't be a field-level
- * transform — cross-field coercion forces a top-level one, and the rules come
- * with it.
- */
+/** Price needs the row's currency, so cross-field coercion forces a top-level transform. */
 const transforming = z
   .object({
     id: z.string().min(1),
@@ -76,8 +67,6 @@ const transforming = z
     return { id: row.id, title: row.title, priceMinor, currency: row.currency, stock };
   });
 
-// ------------------------------------------------- C: schema does both, one rulebook
-
 /** B without the duplication: `.pipe` into A's schema, so only placement moved. */
 const piped = z
   .object({
@@ -89,8 +78,6 @@ const piped = z
   })
   .transform(normalize)
   .pipe(assertOnly);
-
-// ------------------------------------------------- D: stage placement, hand-written rules
 
 /** A's placement with B's validator, stated once rather than per feed. */
 type Product = { id: string; title: string; priceMinor: number; currency: string; stock: number };
@@ -117,8 +104,6 @@ const handWritten: StandardSchemaV1<unknown, Product> = {
     },
   },
 };
-
-// ---------------------------------------------------------------- run
 
 /** Batched, because that is how the pipeline calls it — one map, then a loop. */
 const runNormalizeThen = (schema: StandardSchemaV1<unknown, unknown>) => {
@@ -183,13 +168,11 @@ for (const r of results.sort((a, b) => b.rowsPerSec - a.rowsPerSec)) {
   );
 }
 
-// Same input, same output, or the comparison means nothing.
 const accepted = new Set(results.map((r) => r.ok));
 if (accepted.size !== 1) {
   console.log(`\nWARNING: candidates disagree on what is valid: ${[...accepted].join(", ")}`);
 }
 
-// The ranking is the misreading this benchmark exists to stop: read the pairs.
 console.log(
   "\nSame rules, placement moved:  A beats C, and D beats B. The stage wins both.\n" +
     "Same placement, rules moved:  D beats A, and B beats C. Bigger lever, and\n" +

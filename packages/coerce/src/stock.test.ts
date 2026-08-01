@@ -27,8 +27,7 @@ test("a quantity column doubles as an availability column", () => {
   assert.equal(coerceStock("-3"), "out_of_stock");
   assert.equal(coerceStock(12), "in_stock");
   assert.equal(coerceStock(0), "out_of_stock");
-  // Grouped, because a merchant with over 999 units is not out of stock. These
-  // read as the *word* "1234" if the noise strip runs before the number does.
+  // These read as the *word* "1234" if the noise strip runs before the number.
   assert.equal(coerceStock("1 234"), "in_stock");
   assert.equal(coerceStock("1,234"), "in_stock");
   assert.equal(coerceStock("12.0"), "in_stock");

@@ -4,45 +4,30 @@ import { defaultSchema, makeRow, type Schema } from "./schema.ts";
 export type FeedOptions = {
   format?: FormatName;
   delimiter?: string;
-  /** Field list. Defaults to the legacy 13-column product shape. */
   schema?: Schema;
-  /** XML only: prefix every tag, the way Merchant Center prefixes with `g`. */
   ns?: string;
-  /** Row count. Ignored when `bytes` is set. */
   rows?: number;
   /** Produce exactly this many bytes. Wins over `rows`. Last row may be torn. */
   bytes?: number;
   /** Serve only bytes [byteStart, byteEnd) of the feed — HTTP Range support. */
   byteStart?: number;
   byteEnd?: number;
-  /** First row index — lets a caller fake a resumed read. */
   from?: number;
   seed?: number;
-  /**
-   * Fraction of rows that are invalid but well-formed, 0..1. The document still
-   * parses; these rows fail validation. Deterministic per index.
-   */
+  /** Fraction of rows invalid but well-formed, 0..1. Deterministic per index. */
   bad?: number;
-  /**
-   * Fraction of rows that are structurally corrupt, 0..1. Unclosed tags,
-   * unterminated quotes — poisons the rest of the document by design.
-   */
+  /** Fraction of rows structurally corrupt, 0..1 — poisons the rest of the document. */
   broken?: number;
-  /** Throttle to N bytes/sec. Undefined = full speed. */
   bps?: number;
-  /** Bytes per enqueue. Default 64 KiB. */
   chunk?: number;
-  /** Delay before the first byte, ms. */
   ttfb?: number;
-  /** Error the stream after ~N bytes, to exercise resume. */
   abortAt?: number;
 };
 
 const enc = new TextEncoder();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Deterministic "is this row defective?" — no state, so any range of rows agrees.
-// `salt` keeps the bad and broken selections independent.
+// No state, so any range of rows agrees. `salt` keeps bad and broken independent.
 function defective(index: number, ratio: number, salt: number): boolean {
   if (ratio <= 0) return false;
   let h = Math.imul(index ^ salt, 0x85ebca6b);
@@ -60,8 +45,8 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   const s = serializer(format, schema, delimiter, ns);
   let index = from;
   let emitted = 0;
-  let produced = 0; // absolute bytes generated, before windowing
-  let sent = 0;     // bytes actually enqueued
+  let produced = 0; // generated, before windowing
+  let sent = 0;     // enqueued
   let started = 0;
   let done = false;
 
@@ -94,8 +79,8 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
     },
 
     async pull(controller) {
-      // Loops because a chunk can fall entirely before byteStart — seeking to a
-      // byte offset means generating and discarding, rows are variable width.
+      // Loops because a chunk can fall entirely before byteStart: rows are
+      // variable width, so seeking means generating and discarding.
       for (;;) {
         while (pendingBytes < chunk && !done) {
           if (more()) {

@@ -3,32 +3,25 @@ export type Row = Record<string, string>;
 export type CsvOptions = {
   delimiter?: string;
   /**
-   * Called per unparseable row: input ending inside a quote, or a row past
-   * `maxRowChars`. A wrong field count is a data defect, not a parse failure —
-   * padded or truncated to the header and left for the schema.
+   * Called per unparseable row. A wrong field count is a data defect, not a
+   * parse failure — padded or truncated to the header and left for the schema.
    */
   onSkip?: (raw: string | undefined) => void;
   /**
    * Give up on a row this long and resync at the next newline — one stray quote
-   * otherwise makes the rest of the file a single field. Must exceed the
-   * largest row the feed can legitimately contain. Default 1 MB.
+   * otherwise makes the rest of the file a single field. Default 1 MB.
    */
   maxRowChars?: number;
-  /**
-   * Any TextDecoder label — `iso-8859-1`, `windows-1252`, `utf-16le`. Default
-   * utf-8. Caller-stated on purpose: a transcoded feed's own declaration lies,
-   * and an unknown label throws rather than falling back.
-   */
+  /** Any TextDecoder label. Default utf-8; an unknown label throws, never falls back. */
   encoding?: string;
 };
 
-const QUOTE = 34; // "
+const QUOTE = 34;
 const CR = 13;
 const LF = 10;
 
 /**
- * Web stream of bytes -> rows, bounded by one row — `maxRowChars` keeps that
- * true when the input says otherwise. Hand-written after `pnpm bench:parsers`;
+ * Bytes -> rows, bounded by one row. Hand-written after `pnpm bench:parsers`;
  * DESIGN.md has the comparison, including why uDSV lost on ragged rows.
  */
 export function csvRows(
@@ -36,8 +29,6 @@ export function csvRows(
   opts: CsvOptions = {},
 ): ReadableStream<Row> {
   const delim = opts.delimiter ?? ",";
-  // Rejected, not truncated: a two-character delimiter would parse the whole
-  // file wrong and say nothing.
   if (delim.length !== 1) throw new Error(`delimiter must be one character, got: ${delim}`);
   const delimiter = delim.charCodeAt(0);
   const maxRowChars = opts.maxRowChars ?? 1_000_000;
@@ -46,7 +37,7 @@ export function csvRows(
   let buf = "";
   let header: string[] | null = null;
   let fields: string[] = [];
-  /** A field was completed and its delimiter or newline has not been read yet. */
+  /** A field completed, its delimiter or newline not read yet. */
   let expectTerminator = false;
   /** Abandoned a row; drop input until the next newline. */
   let skipping = false;
@@ -73,8 +64,7 @@ export function csvRows(
 
   /**
    * Consume whole fields out of `buf`, returning where the unconsumed tail
-   * starts. A field isn't complete until its terminator arrives, so a value
-   * split across chunks is held rather than emitted short.
+   * starts. A value split across chunks is held rather than emitted short.
    */
   const drain = (final: boolean): number => {
     let pos = 0;
@@ -90,8 +80,7 @@ export function csvRows(
       if (expectTerminator) {
         if (pos >= buf.length) return pos;
         const c = buf.charCodeAt(pos);
-        // CRLF and a lone CR are each one terminator; splitting them at a chunk
-        // boundary would emit an extra empty row.
+        // CRLF and a lone CR are each one terminator.
         if (c === CR && pos + 1 >= buf.length && !final) return pos;
         expectTerminator = false;
         if (c === delimiter) {
@@ -101,8 +90,7 @@ export function csvRows(
           if (buf.charCodeAt(pos) === LF) pos++;
           emit();
         } else {
-          // Junk between a closing quote and its terminator (`"a" ,b`). Real
-          // feeds do this; dropping it beats failing the row.
+          // Junk between a closing quote and its terminator (`"a" ,b`).
           pos++;
           expectTerminator = true;
         }
@@ -119,8 +107,8 @@ export function csvRows(
         for (;;) {
           const q = buf.indexOf('"', at);
           if (q === -1) break;
-          // A quote at the very end is ambiguous: the next chunk decides whether
-          // it closes the field or is the first half of an escaped `""`.
+          // Ambiguous: the next chunk decides whether it closes the field or is
+          // the first half of an escaped `""`.
           if (q + 1 >= buf.length && !final) return pos;
           if (buf.charCodeAt(q + 1) === QUOTE) {
             out += buf.slice(at, q + 1); // "" is one literal quote
@@ -134,7 +122,6 @@ export function csvRows(
         }
         if (!closed) {
           if (!final) return pos; // the quote may close in the next chunk
-          // End of input inside a quote: the rest of the file was one field.
           opts.onSkip?.(buf.slice(pos));
           fields = [];
           return buf.length;
@@ -164,9 +151,7 @@ export function csvRows(
         controller = c;
       },
       transform: (chunk) => {
-        // No BOM handling: TextDecoder strips one for the encoding it was given,
-        // including when the bytes straddle a chunk boundary. Stripping U+FEFF
-        // again here only ever caught a second BOM.
+        // No BOM handling: TextDecoder already strips one, chunk-straddling included.
         buf += decoder.decode(chunk, { stream: true });
         buf = buf.slice(drain(false));
 

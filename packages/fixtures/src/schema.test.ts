@@ -23,9 +23,8 @@ test("unknown kinds and bad names are rejected, not guessed", () => {
 });
 
 test("a field name cannot reach an object's prototype", () => {
-  // `nest` walks a dotted name by indexing a plain object, and at["__proto__"]
-  // is the prototype rather than a key: this wrote onto Object.prototype and
-  // silently corrupted every row the server generated afterwards.
+  // `nest` indexes a plain object, and at["__proto__"] is the prototype rather
+  // than a key: this wrote onto Object.prototype and corrupted every later row.
   assert.throws(() => parseFields("__proto__.polluted:id"), /reserved field name/);
   assert.throws(() => parseFields("a.constructor.b:id"), /reserved field name/);
   assert.doesNotThrow(() => parseFields("bad:id"));
@@ -33,15 +32,13 @@ test("a field name cannot reach an object's prototype", () => {
 });
 
 test("duplicates are caught on the columns, not just the field names", () => {
-  // Distinct names, colliding columns: four headers on a three-value row.
   assert.throws(() => parseFields("img:additionalImage[3],img_0:id"), /duplicate field name: img_0/);
 });
 
 test("a field cannot be both a value and a group", async () => {
-  // Distinct columns, so the duplicate check passes them — and then nest has to
-  // make `shipping` a string and an object at once. It silently dropped
-  // whichever came first, while CSV kept both, so the same feed rendered two
-  // different row shapes depending on the format.
+  // Distinct columns, so the duplicate check passes them — and then nest would
+  // have to make `shipping` a string and an object at once, dropping one while
+  // CSV kept both.
   assert.throws(
     () => parseFields("id,shipping:id,shipping.price:priceIso"),
     /shipping is also a group/,
@@ -50,7 +47,6 @@ test("a field cannot be both a value and a group", async () => {
     () => parseFields("id,shipping.price:priceIso,shipping:id"),
     /shipping is also a group/,
   );
-  // Two levels down, and a prefix that is merely a substring, both still fine.
   assert.throws(() => parseFields("a.b.c:id,a.b:title"), /a\.b is also a group/);
   assert.doesNotThrow(() => parseFields("ship:id,shipping.price:priceIso"));
 
@@ -74,13 +70,10 @@ test("brand, sku, title and description describe one product", () => {
 });
 
 test("a field's value does not depend on the other fields present", () => {
-  // The whole point of per-field salts: this is what keeps byte ranges stable
-  // and lets you add a column without rewriting every other value.
   const wide = makeRow(parseFields("id,title,brand,price:priceDot,stock"), 5, 1);
   const narrow = makeRow(parseFields("price:priceDot"), 5, 1);
   assert.equal(narrow.price, wide.price!);
 
-  // ...and the name is what salts it, so a rename is a different value.
   const renamed = makeRow(parseFields("cost:priceDot"), 5, 1);
   assert.notEqual(renamed.cost, wide.price!);
 });
@@ -150,7 +143,6 @@ test("a repeat is n columns in CSV and n tags in XML", async () => {
   const schema = parseFields("id,img:additionalImage[3]");
   const row = makeRow(schema, 0, 1);
   assert.deepEqual(Object.keys(row), ["id", "img_0", "img_1", "img_2"]);
-  // Each repeat is salted by its own column name, so they differ.
   assert.equal(new Set([row.img_0, row.img_1, row.img_2]).size, 3);
 
   const csv = await feedText({ rows: 1, schema });
@@ -172,7 +164,6 @@ test("a dotted name nests in JSON and XML, stays literal in CSV", async () => {
   assert.equal(csv.split("\n")[0], "id,shipping.country,shipping.price");
 
   const xml = await feedText({ rows: 1, format: "xml", schema });
-  // Both fields land in one <shipping>, not two.
   assert.ok(xml.includes("<shipping><country>"));
   assert.equal(xml.match(/<shipping>/g)!.length, 1);
 
@@ -190,7 +181,6 @@ test("ns prefixes every tag, undeclared, the way Merchant Center does", async ()
 });
 
 test("a field's value is unchanged by nesting or by a sibling's count", async () => {
-  // Same property the flat schema has: salted by the column's own name.
   const plain = makeRow(parseFields("price:priceIso"), 5, 1);
   const nested = makeRow(parseFields("img:additionalImage[2],price:priceIso"), 5, 1);
   assert.equal(nested.price, plain.price!);
@@ -206,8 +196,8 @@ test("server: fields and preset params, 400 on nonsense", async () => {
 
   assert.equal(handle(new Request("http://x/feed?fields=id,wat")).status, 400);
   assert.equal(handle(new Request("http://x/feed?preset=nope")).status, 400);
-  // ns becomes part of every tag, so nonsense is a 400 like every other
-  // nonsense parameter — not a 200 serving `<<bad:item>`.
+  // ns becomes part of every tag, so nonsense is a 400, not a 200 serving
+  // `<<bad:item>`.
   assert.equal(handle(new Request("http://x/feed?format=xml&ns=%3Cbad")).status, 400);
   assert.equal(handle(new Request("http://x/feed?format=xml&ns=g")).status, 200);
 });

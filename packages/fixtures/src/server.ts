@@ -67,7 +67,6 @@ const num = (v: string | null) => (v === null || v === "" ? undefined : Number(v
 function nsFrom(q: URLSearchParams): string | undefined {
   const ns = q.get("ns");
   if (!ns) return undefined;
-  // Serving `<<bad:item>` with a 200 would make the caller debug their parser.
   if (!isName(ns)) throw new Error(`invalid ns: ${ns}`);
   return ns;
 }
@@ -119,9 +118,8 @@ export function handle(req: Request): Response {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }
 
-  // Two different things share one param. An object is a .csv.gz the caller
-  // decompresses; transport is content-encoding, which fetch undoes on the way
-  // in. Only the first exercises anything downstream of the socket.
+  // An object is a .csv.gz the caller decompresses; transport is
+  // content-encoding, which fetch undoes on the way in.
   const gz = q.get("gzip");
   const gzTransport = gz === "transport";
   const gzObject = !!gz && !gzTransport;
@@ -131,13 +129,11 @@ export function handle(req: Request): Response {
     "content-disposition": `inline; filename="feed.${s.ext}${gzObject ? ".gz" : ""}"`,
     "cache-control": "no-store",
     // Same params always produce the same bytes, so this validator is honest.
-    // A digest per request costs nothing; the feed itself is the expensive part.
     etag: `${q.get("etag") === "weak" ? "W/" : ""}"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
   });
 
-  // Resume pins the etag so it can't splice two different objects together.
   // Strong comparison, per RFC 9110 13.1.1: a weak tag never matches, which is
-  // what makes `etag=weak` a server no If-Match can ever satisfy.
+  // what makes `etag=weak` a server no If-Match can satisfy.
   const ifMatch = req.headers.get("if-match");
   if (ifMatch && ifMatch !== "*") {
     const etag = headers.get("etag")!;
@@ -145,9 +141,8 @@ export function handle(req: Request): Response {
     if (!matched) return new Response("etag mismatch", { status: 412 });
   }
 
-  // Range needs a known total length. Only `bytes` gives one without generating
-  // the whole feed first, and gzip would move every offset anyway. Without it
-  // the response is chunked and unresumable — the degraded path, on purpose.
+  // Range needs a known total. Only `bytes` gives one without generating the
+  // whole feed first, and gzip would move every offset anyway.
   const total = gz ? undefined : opts.bytes;
   const range = total !== undefined ? parseRange(req.headers.get("range"), total) : undefined;
   headers.set("accept-ranges", total === undefined ? "none" : "bytes");

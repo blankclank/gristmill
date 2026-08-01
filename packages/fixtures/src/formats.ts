@@ -10,11 +10,9 @@ export type Serializer = {
   row: (row: Row, index: number) => string;
   tail?: () => string;
   /**
-   * Structurally corrupt: unclosed tag, unterminated quote. Poisons everything
-   * after it. Exercises the fatal-parse path, not the per-row reject path.
-   *
-   * Invalid-but-well-formed rows are not here — those come from the field
-   * registry's bad() values and render through `row` like anything else.
+   * Structurally corrupt, poisoning everything after it: the fatal-parse path,
+   * not the per-row reject path. Invalid-but-well-formed rows come from the
+   * field registry's bad() values and render through `row`.
    */
   brokenRow: (row: Row, index: number) => string;
 };
@@ -22,8 +20,6 @@ export type Serializer = {
 const first = (row: Row) => Object.values(row)[0] ?? "";
 
 function dsv(schema: Schema, delimiter: string, contentType: string, ext: string): Serializer {
-  // Flat by definition: a dotted name stays a literal column name and a repeat
-  // becomes `name_0..n-1`, which is what a real CSV export of a nested feed is.
   const names = columnsOf(schema);
   const q = (v: string) =>
     v.includes(delimiter) || v.includes('"') || v.includes("\n") || v.includes("\r")
@@ -34,7 +30,6 @@ function dsv(schema: Schema, delimiter: string, contentType: string, ext: string
     ext,
     head: () => names.join(delimiter) + "\n",
     row: (row) => names.map((n) => q(row[n] ?? "")).join(delimiter) + "\n",
-    // Unterminated quote — swallows every following line.
     brokenRow: (row) => `${first(row)}${delimiter}"broken${delimiter}oops\n`,
   };
 }
@@ -43,10 +38,9 @@ const xmlEscape = (v: string) =>
   v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /**
- * Nested row -> elements. A dotted name is a sub-element, a counted field is
- * the same tag repeated, and `ns` prefixes every name the way Merchant Center
- * puts `g:` on everything — deliberately without declaring the namespace,
- * because that is what real feeds do.
+ * A dotted name is a sub-element, a counted field is the same tag repeated, and
+ * `ns` prefixes every name the way Merchant Center does — without declaring the
+ * namespace, because that is what real feeds do.
  */
 function xmlBody(node: Nested, ns: string): string {
   let out = "";
@@ -103,7 +97,6 @@ export function serializer(
         head: () => '<?xml version="1.0" encoding="UTF-8"?>\n<feed>\n',
         row: (row) => `  <${tag("item")}>${xmlBody(nest(schema, row), ns)}</${tag("item")}>\n`,
         tail: () => "</feed>\n",
-        // Unclosed <item>: every later element nests inside it, </feed> mismatches.
         brokenRow: (row) =>
           `  <${tag("item")}><${tag("id")}>${xmlEscape(first(row))}</${tag("id")}><${tag("title")}>dangling\n`,
       };

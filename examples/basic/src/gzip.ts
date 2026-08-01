@@ -3,10 +3,8 @@
 //
 //   pnpm example:gzip
 //
-// Nothing here says gzip. `run()` reads the magic bytes and unzips what is
-// zipped, so a provider that ships .gz some days and plain CSV others needs no
-// option and no branch. The `decompress` option exists only for deflate, which
-// has no header to recognise.
+// Nothing here says gzip: `run()` reads the magic bytes. The `decompress` option
+// exists only for deflate, which has no header to recognise.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
@@ -34,6 +32,5 @@ const report = await run({
 });
 
 summarize(report, kept);
-// The counter sits before the decompressor, so this is what crossed the network
-// — which is the number that says whether asking for .gz was worth it.
+// The counter sits before the decompressor, so this is what crossed the network.
 console.log(`${(report.bytes / 1e6).toFixed(1)} MB on the wire`);

@@ -4,13 +4,9 @@
 //
 //   pnpm bench:memory     # needs --expose-gc, which the script passes
 //
-// Read both speed columns together. Peak RSS is committed pages, not the live
-// heap, so a parser churning garbage climbs with feed length while the heap
-// stays flat — and throttling hides it. DESIGN.md has the case that caught.
-//
-// Fresh child process per size (peak RSS never comes back down), feed generated
-// elsewhere, rows never buffered or collected — each of those measures the
-// harness instead of the parser.
+// Read both speed columns together: peak RSS is committed pages, so a parser
+// churning garbage climbs with feed length while the heap stays flat, and
+// throttling hides it. Fresh child per size, since peak RSS never comes down.
 
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -33,8 +29,7 @@ const mb = (n: number) => +(n / 1e6).toFixed(1);
 async function measure(format: Format, url: string) {
   const body = (await fetch(url)).body!;
 
-  // Re-chunked exactly as core's `chunkBytes` does, so the number reflects the
-  // pipeline rather than whatever size fetch happened to coalesce into.
+  // Re-chunked as core's `chunkBytes` does, not as fetch happened to coalesce.
   let unread = 0;
   let peakUnread = 0;
   let carry: Uint8Array | null = null;
@@ -78,8 +73,8 @@ async function measure(format: Format, url: string) {
   }
   const ms = (performance.now() - t);
 
-  // Every row has been read and dropped, so whatever survives a full collection
-  // is genuinely still referenced by the parser.
+  // Every row has been read and dropped, so what survives a full collection is
+  // still referenced by the parser.
   if (typeof globalThis.gc !== "function") {
     throw new Error("run with --expose-gc, or `retained` measures uncollected garbage");
   }
@@ -93,7 +88,6 @@ async function measure(format: Format, url: string) {
   };
 }
 
-/** A child's stdout, as text. */
 const output = (args: string[]) =>
   new Promise<string>((ok, fail) => {
     const p = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"] });
@@ -127,7 +121,6 @@ if (childFormat) {
   const run = async (format: Format, rows: number, bps?: number) => {
     const url =
       `${origin}/feed?rows=${rows}&format=${format}` + (bps === undefined ? "" : `&bps=${bps}`);
-    // --expose-gc so the child's `retained` column means what it says.
     const out = await output(["--expose-gc", import.meta.filename, format, url]);
     return JSON.parse(out) as Awaited<ReturnType<typeof measure>>;
   };
@@ -154,8 +147,8 @@ if (childFormat) {
     }
   }
 
-  // One SourceReader, consumer held under wire speed — measures undici's receive
-  // queue. The tables above read at full speed and never build one at all.
+  // Consumer held under wire speed — measures undici's receive queue, which the
+  // tables above never build at all.
   const readAhead = async (bytes: number) => {
     const script = fileURLToPath(new URL("readahead.ts", import.meta.url));
     const out = await output([script, `${origin}/feed?bytes=${bytes}`]);

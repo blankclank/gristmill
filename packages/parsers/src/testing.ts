@@ -1,6 +1,6 @@
-// Test helpers shared by the parser suites. Not exported from the package index.
+// Test helpers. Not exported from the package index.
 
-/** Drain a row stream. Only safe because the inputs here are test-sized. */
+/** Only safe because the inputs here are test-sized. */
 export async function collect<T>(rows: ReadableStream<T>): Promise<T[]> {
   const out: T[] = [];
   const reader = rows.getReader();
@@ -12,18 +12,14 @@ export async function collect<T>(rows: ReadableStream<T>): Promise<T[]> {
 }
 
 /**
- * Bytes in fixed-size chunks, so field, row and element boundaries land
- * mid-chunk. A one-byte size splits every quote, every CRLF and every
- * multi-byte character, which is the case both parsers have to survive.
+ * Fixed-size chunks, so field, row and element boundaries land mid-chunk. Size 1
+ * splits every quote, every CRLF and every multi-byte character.
  */
 export function chunked(text: string, size: number): ReadableStream<Uint8Array> {
   return chunkedBytes(new TextEncoder().encode(text), size);
 }
 
-/**
- * Latin-1 bytes, one per character. Throws above U+00FF rather than handing
- * back the low byte, which is what `charCodeAt` alone would do.
- */
+/** Throws above U+00FF rather than handing back the low byte, as `charCodeAt` would. */
 export function latin1(text: string): Uint8Array {
   return Uint8Array.from(text, (c) => {
     const b = c.charCodeAt(0);

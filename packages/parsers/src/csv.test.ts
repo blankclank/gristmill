@@ -20,15 +20,12 @@ test("parses quoted delimiters and doubled quotes", async () => {
 test("invalid rows arrive intact for validation to reject", async () => {
   let skipped = 0;
   const rows = await collect(csvRows(feed({ rows: 500, bad: 0.2 }), { onSkip: () => skipped++ }));
-  // Right shape, wrong values: the parser has no business dropping these.
   assert.equal(skipped, 0);
   assert.equal(rows.length, 500);
   assert.ok(rows.filter((r) => r.price === "n/a").length > 50);
 });
 
 test("structurally broken input does not silently truncate", async () => {
-  // An unterminated quote swallows the rest of the file — the row count must
-  // not quietly come back as "everything fine".
   const rows = await collect(csvRows(feed({ rows: 500, broken: 0.02 })));
   assert.ok(rows.length < 500, `${rows.length} rows from a broken feed`);
 });
@@ -79,20 +76,17 @@ test("input inside an unterminated quote is reported, not emitted as a row", asy
 });
 
 test("a delimiter that is not one character is refused, not truncated", () => {
-  // "||" silently became "|" before, which parses the whole file wrong.
   assert.throws(() => csvRows(chunked("a\n", 64), { delimiter: "||" }), /one character/);
 });
 
 test("a BOM is stripped even when the first chunk is empty", async () => {
-  // TextDecoder does this, not the parser. The assertion stays because a BOM
-  // left in place renames the first column and every row loses a field.
   const bytes = new TextEncoder().encode("﻿id,title\n1,ok\n");
   let sent = false;
   const stream = new ReadableStream<Uint8Array>({
     pull(c) {
       if (!sent) {
         sent = true;
-        return c.enqueue(new Uint8Array(0)); // legal, and a hand-rolled check used to eat it
+        return c.enqueue(new Uint8Array(0)); // legal, and a hand-rolled check ate it
       }
       c.enqueue(bytes);
       c.close();
@@ -102,9 +96,8 @@ test("a BOM is stripped even when the first chunk is empty", async () => {
 });
 
 test("a stray quote cannot buffer the rest of the file", async () => {
-  // Without the cap this holds every byte after the quote in one string, which
-  // on a 40 GB feed is an OOM rather than a skipped row. Measured before the
-  // fix: 5 MB of input, 0 rows, the whole tail resident.
+  // Without the cap, every byte after the quote is held in one string: on a
+  // 40 GB feed an OOM rather than a skipped row.
   let skipped = 0;
   const junk = "x".repeat(200_000);
   const rows = await parse(`id,title\n1,ok\n2,"${junk}\n3,ok\n4,ok\n`, 64 * 1024, {
@@ -113,8 +106,6 @@ test("a stray quote cannot buffer the rest of the file", async () => {
   });
 
   assert.equal(skipped, 1);
-  // Row 2 is lost — it is unparseable — but the parser resynchronises at the
-  // newline that ends it rather than swallowing rows 3 and 4 with it.
   assert.deepEqual(rows, [
     { id: "1", title: "ok" },
     { id: "3", title: "ok" },
@@ -131,22 +122,16 @@ test("the result is identical whatever the chunk boundaries are", async () => {
   }
 });
 
-// --- encoding -----------------------------------------------------------------
-
 test("encoding: a latin-1 feed decodes, and the default would have corrupted it", async () => {
   const bytes = latin1("id,title\n1,café\n2,Æbleskiver\n");
   const rows = await collect(csvRows(chunkedBytes(bytes, 3), { encoding: "iso-8859-1" }));
   assert.deepEqual(rows.map((r) => r.title), ["café", "Æbleskiver"]);
 
-  // The same bytes as utf-8: every row still arrives, every accent is gone, and
-  // nothing raises. That silence is why the label is caller-stated.
   const wrong = await collect(csvRows(chunkedBytes(bytes, 3)));
   assert.deepEqual(wrong.map((r) => r.title), ["caf�", "�bleskiver"]);
 });
 
 test("encoding: windows-1252 is not latin-1 where the two disagree", async () => {
-  // 0x80 is € in cp1252 and an unused control code in latin-1, so a decoder
-  // that quietly treated them as the same charset would fail this.
   const bytes = latin1("id,price\n1,\x809\n");
   const rows = await collect(csvRows(chunkedBytes(bytes, 4), { encoding: "windows-1252" }));
   assert.equal(rows[0]!.price, "€9");
@@ -154,8 +139,6 @@ test("encoding: windows-1252 is not latin-1 where the two disagree", async () =>
 
 test("encoding: utf-16 survives a chunk boundary inside a code unit", async () => {
   const bytes = new Uint8Array(Buffer.from("id,title\n1,café\n", "utf16le"));
-  // One byte at a time splits every 2-byte unit, which is the case `{ stream:
-  // true }` exists for.
   const rows = await collect(csvRows(chunkedBytes(bytes, 1), { encoding: "utf-16le" }));
   assert.deepEqual(rows, [{ id: "1", title: "café" }]);
 });
@@ -165,8 +148,6 @@ test("encoding: an unknown label is refused, not silently utf-8", () => {
 });
 
 test("input that ends mid-character keeps the damage visible", async () => {
-  // Two of the three bytes of "€". Dropping them silently loses a character at
-  // EOF; the replacement says the feed was truncated. xml.ts already did this.
   const bytes = new Uint8Array([...new TextEncoder().encode("id\n1"), 0xe2, 0x82]);
   const rows = await collect(csvRows(chunkedBytes(bytes, 8)));
   assert.deepEqual(rows, [{ id: "1�" }]);
