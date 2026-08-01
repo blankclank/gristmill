@@ -12,9 +12,10 @@ function statOf(res: Response): SourceStat {
   // On a 206 `content-length` is the slice; `*` for the total means unknown,
   // which is not the same as "it shrank".
   const total = res.headers.get("content-range")?.split("/")[1];
-  const size = total === "*" ? null : (total ?? res.headers.get("content-length"));
+  const raw = total === "*" ? null : (total ?? res.headers.get("content-length"));
+  const size = raw === null ? NaN : Number(raw);
   return {
-    size: size === null ? undefined : Number(size),
+    size: Number.isFinite(size) ? size : undefined,
     etag: res.headers.get("etag") ?? undefined,
     // A 206 is proof on its own; a 200 has to say so.
     acceptsRanges:
