@@ -14,13 +14,10 @@ const CONSUMER_BYTES_PER_SEC = 20e6;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const source = httpSource();
 
-const reader = (await source.open({ uri: url! })).stream.getReader();
 let bytes = 0;
 let peakRss = 0;
 
-for (;;) {
-  const { done, value } = await reader.read();
-  if (done) break;
+for await (const value of (await source.open({ uri: url! })).stream) {
   bytes += value.byteLength;
   const rss = process.memoryUsage().rss;
   if (rss > peakRss) peakRss = rss;

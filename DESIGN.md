@@ -609,6 +609,20 @@ nothing.
 - Row hash for idempotency — unchanged rows skip the write entirely, which on delta feeds is most
   of them.
 
+## Code rules
+
+Each one checked against the compiler or a stopwatch, not taste.
+
+- **`for await (const row of stream)`, never a hand-rolled `getReader()` loop.** Same speed — the
+  awaited read per row dominates either way, and a 2M-row scratch benchmark put the two inside 1%
+  — and a throw out of the body cancels the stream for you, which is the `reader.cancel()` the
+  manual form has to remember in a `catch`. `Array.fromAsync` where the whole stream is meant to
+  fit in memory, which outside tests it never is.
+  Two exceptions, both here: a reader driven from inside another stream's `pull` (`pipeline.ts`,
+  `bench/memory.ts` — control is inverted, there is no loop to write), and one that peeks two
+  bytes and hands the live reader on to the next stream (`decompress.ts`).
+- **`for (;;)` stays where the exit condition is computed mid-body** — every byte scanner in
+  `parsers/`. A `while` there recomputes the `indexOf` it just did.
 ## What to measure
 
 Print at the end of every job: rows/sec and MB/sec; peak RSS (must stay flat across 1 GB / 10 GB /

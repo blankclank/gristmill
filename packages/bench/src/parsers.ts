@@ -57,12 +57,8 @@ const bytesStream = (bytes: Uint8Array) =>
 /** Count the rows that carry an id. */
 async function countOurs(rows: ReadableStream<{ id?: unknown }>): Promise<number> {
   let n = 0;
-  const r = rows.getReader();
-  for (;;) {
-    const { done, value } = await r.read();
-    if (done) return n;
-    if (value.id) n++;
-  }
+  for await (const row of rows) if (row.id) n++;
+  return n;
 }
 
 const countCsvParse = async () => {
@@ -75,12 +71,8 @@ const countCsvParse = async () => {
   }).pipeThrough(
     csvParse({ columns: true, bom: true, relax_column_count: true }) as TransformStream<Uint8Array, Row>,
   );
-  const r = stream.getReader();
-  for (;;) {
-    const { done, value } = await r.read();
-    if (done) return n;
-    if (value.id) n++;
-  }
+  for await (const row of stream) if (row.id) n++;
+  return n;
 };
 
 const csvCandidates: Candidate[] = [

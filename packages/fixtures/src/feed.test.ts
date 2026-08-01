@@ -90,8 +90,8 @@ test("bps throttles", async () => {
 });
 
 test("abortAt errors the stream", async () => {
-  const r = feed({ rows: 100_000, abortAt: 10_000, chunk: 4096 }).getReader();
-  await assert.rejects((async () => { for (;;) if ((await r.read()).done) break; })(), /abort/);
+  const s = feed({ rows: 100_000, abortAt: 10_000, chunk: 4096 });
+  await assert.rejects(async () => { for await (const _ of s); }, /abort/);
 });
 
 test("server: params, gzip, errors", async () => {

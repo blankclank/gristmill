@@ -191,19 +191,18 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   // abort inside it.
   if (signal?.aborted) onAbort();
 
-  let reader: ReadableStreamDefaultReader<Raw> | undefined;
   try {
     const input = await decompressed(counted, decompress);
-    reader = parse(input, ctx).getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      // Before `done`: a cancelled read also reports done.
+    // A throw out of the body cancels the parser, which is the cleanup the catch
+    // below used to do by hand.
+    for await (const value of parse(input, ctx)) {
       signal?.throwIfAborted();
-      if (done) break;
       if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
       batch.push(value);
       if (batch.length >= batchSize) await flush();
     }
+    // A cancelled read reports done, so the loop ends instead of throwing.
+    signal?.throwIfAborted();
     if (batch.length) await flush();
     else closeReadWindow();
     // A short read can parse clean, so no parser is the place to catch it.
@@ -213,7 +212,6 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       throw new TruncatedRead(ref.uri, bytes, stat.size);
     }
   } catch (err) {
-    await reader?.cancel().catch(() => {});
     if (signal?.aborted && err === signal.reason) {
       log.info("cancelled", { rows: metrics.report().rows });
     } else {

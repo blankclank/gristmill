@@ -74,11 +74,8 @@ async function measure(format: Format, url: string) {
 
   let peakRss = 0;
   let rows = 0;
-  const reader = parserFor(format)(source).getReader();
   const t = performance.now();
-  for (;;) {
-    const { done } = await reader.read();
-    if (done) break;
+  for await (const _ of parserFor(format)(source)) {
     rows++;
     if (rows % 2000 === 0) peakRss = Math.max(peakRss, process.memoryUsage.rss());
   }

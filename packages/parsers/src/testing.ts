@@ -1,15 +1,7 @@
 // Test helpers. Not exported from the package index.
 
 /** Only safe because the inputs here are test-sized. */
-export async function collect<T>(rows: ReadableStream<T>): Promise<T[]> {
-  const out: T[] = [];
-  const reader = rows.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return out;
-    out.push(value);
-  }
-}
+export const collect = <T>(rows: ReadableStream<T>): Promise<T[]> => Array.fromAsync(rows);
 
 /**
  * Fixed-size chunks, so field, row and element boundaries land mid-chunk. Size 1
