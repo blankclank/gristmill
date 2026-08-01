@@ -35,7 +35,7 @@ export type HttpSourceOptions = {
  * body from offset zero, which would duplicate rows.
  *
  * ponytail: `stat()` assumes HEAD works; a 405 origin needs a ranged-GET probe.
- * ponytail: 429/503 come back as a bare Error; classify them when a retry loop exists.
+ * ponytail: 429/503 are a bare Error and 304 is unreachable; both need the unbuilt poller.
  * ponytail: `fetch` always decodes `content-encoding`; wire bytes need a node:http adapter.
  */
 export function httpSource(opts: HttpSourceOptions = {}): SourceReader {

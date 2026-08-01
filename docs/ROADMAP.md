@@ -152,7 +152,7 @@ in five lines.
   `RangeUnsupported` again under a new name.
 
 Build all three together with the poller, against a fixture that can 405 a HEAD and 429 a GET.
-`http.ts` carries one `ponytail:` comment naming the pair.
+`http.ts` carries `ponytail:` comments naming all three.
 
 ### 4b. `RunReport` carries the source stat — **done**
 
