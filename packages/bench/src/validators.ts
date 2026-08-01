@@ -123,8 +123,8 @@ type Candidate = { name: string; schema: StandardSchemaV1<unknown, unknown> };
 const candidates: Candidate[] = [
   { name: "hand-written", schema: handWritten },
   { name: "TypeBox + Ajv", schema: typebox },
-  { name: "ArkType", schema: arktype as unknown as StandardSchemaV1<unknown, unknown> },
-  { name: "Zod v4", schema: zod as unknown as StandardSchemaV1<unknown, unknown> },
+  { name: "ArkType", schema: arktype },
+  { name: "Zod v4", schema: zod },
 ];
 
 function measure({ schema }: Candidate): { ms: number; ok: number } {

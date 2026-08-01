@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import type { ReadableWritablePair } from "node:stream/web";
 import { feed, type FeedOptions } from "./stream.ts";
 import { serve } from "./serve.ts";
 import { serializer, FORMATS, type FormatName } from "./formats.ts";
@@ -163,8 +162,7 @@ export function handle(req: Request): Response {
 
   let body = feed(opts);
   if (gz) {
-    // CompressionStream's writable is typed BufferSource — wider than our chunk type.
-    body = body.pipeThrough(new CompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>);
+    body = body.pipeThrough(new CompressionStream("gzip"));
     if (gzTransport) headers.set("content-encoding", "gzip");
   }
 

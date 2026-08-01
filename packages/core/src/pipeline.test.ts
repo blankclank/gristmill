@@ -1,5 +1,4 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ReadableWritablePair } from "node:stream/web";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -33,10 +32,7 @@ const memorySource = (text: string, chunkSize = 64): SourceReader => {
 /** Newline splitter. Enough to drive the pipeline without pulling in a parser. */
 const lines = (bytes: ReadableStream<Uint8Array>): ReadableStream<string> => {
   let buf = "";
-  // TextDecoderStream's writable is typed BufferSource — wider than our chunks.
-  const text = bytes.pipeThrough(
-    new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>,
-  );
+  const text = bytes.pipeThrough(new TextDecoderStream());
   return text.pipeThrough(
     new TransformStream<string, string>({
       transform(chunk, c) {
@@ -504,7 +500,7 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
 
 const compress = async (text: string, format: Decompress): Promise<Uint8Array> => {
   const s = new Blob([text]).stream().pipeThrough(
-    new CompressionStream(format) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+    new CompressionStream(format),
   );
   return new Uint8Array(await new Response(s).arrayBuffer());
 };

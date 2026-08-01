@@ -70,10 +70,7 @@ const countCsvParse = async () => {
       c.close();
     },
   }).pipeThrough(
-    csvParse({ columns: true, bom: true, relax_column_count: true }) as unknown as TransformStream<
-      Uint8Array,
-      Row
-    >,
+    csvParse({ columns: true, bom: true, relax_column_count: true }) as TransformStream<Uint8Array, Row>,
   );
   const r = stream.getReader();
   for (;;) {

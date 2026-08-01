@@ -45,7 +45,7 @@ export function fileSource(): SourceReader {
       // `end` is inclusive here and in an HTTP Range header, so both adapters
       // answer the same offsets with the same bytes.
       const node = createReadStream(path, range && { start: range.start, end: range.end });
-      return { stream: Readable.toWeb(node) as ReadableStream<Uint8Array>, stat };
+      return { stream: Readable.toWeb(node), stat };
     },
   };
 }
