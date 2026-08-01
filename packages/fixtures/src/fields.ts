@@ -102,9 +102,12 @@ const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
  * emit a shape the locale never would. JPY drops the fractional part entirely.
  */
 function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string): string {
-  const whole = Math.floor(minor / (ctx.decimals === 0 ? 1 : 100));
+  const div = 10 ** ctx.decimals;
+  const whole = Math.floor(minor / div);
   const grouped = groupSep ? String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, groupSep) : String(whole);
-  return ctx.decimals === 0 ? grouped : `${grouped}${decimalSep}${String(minor % 100).padStart(2, "0")}`;
+  return ctx.decimals === 0
+    ? grouped
+    : `${grouped}${decimalSep}${String(minor % div).padStart(ctx.decimals, "0")}`;
 }
 
 const asLocale = (ctx: RowCtx, minor: number) => render(ctx, minor, ctx.groupSep, ctx.decimalSep);
