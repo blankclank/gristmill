@@ -623,6 +623,16 @@ Each one checked against the compiler or a stopwatch, not taste.
   bytes and hands the live reader on to the next stream (`decompress.ts`).
 - **`for (;;)` stays where the exit condition is computed mid-body** — every byte scanner in
   `parsers/`. A `while` there recomputes the `indexOf` it just did.
+- **No type on an uninitialised `let` that admits `undefined`.** `let rep;` infers exactly what
+  `let rep: string | undefined` said: the type evolves from the assignments, and a wrong member
+  still errors. Write the annotation only where it does work inference cannot —
+  - it *excludes* `undefined` (`let rows: Out[];`), which is what turns on the used-before-assigned
+    check, or
+  - it is *wider* than what is assigned (`let value: unknown;` in the parsers), where dropping it
+    buys `any`, or
+  - a closure reads the variable, which is where an evolving type gives up outright: `let carry =
+    null` inside a `pull` is `TS7034 implicitly has type 'any'`.
+
 ## What to measure
 
 Print at the end of every job: rows/sec and MB/sec; peak RSS (must stay flat across 1 GB / 10 GB /

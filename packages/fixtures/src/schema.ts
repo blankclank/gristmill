@@ -40,7 +40,7 @@ export function parseFields(spec: string): Schema {
       const [a, b] = parts;
       let kind = (b ?? a)!.trim();
 
-      let count: number | undefined;
+      let count;
       const counted = COUNT_RE.exec(kind);
       if (counted) {
         kind = counted[1]!;

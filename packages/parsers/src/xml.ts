@@ -64,7 +64,7 @@ function decodeEntities(s: string): string {
     const end = s.indexOf(";", amp + 1);
     if (end !== -1 && end - amp <= MAX_ENTITY) {
       const body = s.slice(amp + 1, end);
-      let rep: string | undefined;
+      let rep;
       if (body.charCodeAt(0) === HASH) {
         const hex = body.charCodeAt(1) === LOWER_X || body.charCodeAt(1) === UPPER_X;
         const cp = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);

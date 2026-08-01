@@ -153,7 +153,7 @@ test("a failing sink surfaces instead of being swallowed", async () => {
 });
 
 test("the caller's etag is pinned onto the read, and nothing else is asked", async () => {
-  let opened: string | undefined;
+  let opened;
   let statted = 0;
   const src = memorySource(rowsText(10));
   const spy: SourceReader = {
