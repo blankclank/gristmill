@@ -8,8 +8,12 @@
 //   pnpm bench:parsers
 
 import { readFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parse as csvParse } from "csv-parse/stream";
+import { parser as jsonParser } from "stream-json";
+import { pick } from "stream-json/filters/pick.js";
+import { streamArray } from "stream-json/streamers/stream-array.js";
 import { inferSchema, initParser } from "udsv";
 import { SaxesParser } from "saxes";
 import { SaxEventType, SAXParser } from "sax-wasm";
@@ -17,7 +21,7 @@ import { Parser as HtmlParser } from "htmlparser2";
 // Ships no types. Kept in the table as a documented rejection, not a candidate.
 // @ts-expect-error -- no declaration file
 import Saxophone from "saxophone";
-import { csvRows, xmlRows } from "@gristmill/parsers";
+import { csvRows, jsonRows, xmlRows } from "@gristmill/parsers";
 import { feed } from "@gristmill/fixtures";
 
 const ROWS = 200_000;
@@ -28,8 +32,11 @@ type Row = Record<string, string>;
 
 const bytesOf = async (s: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(s).arrayBuffer());
 
-const csvBytes = await bytesOf(feed({ rows: ROWS }));
-const xmlBytes = await bytesOf(feed({ rows: ROWS, format: "xml" }));
+// Generated only for the tables actually being run: `pnpm bench:parsers json`
+// should not spend a minute building a 97 MB XML feed it will not read.
+let csvBytes!: Uint8Array;
+let xmlBytes!: Uint8Array;
+let jsonBytes!: Uint8Array;
 const decoder = new TextDecoder();
 
 function* chunks(bytes: Uint8Array): Generator<Uint8Array> {
@@ -98,7 +105,7 @@ const csvCandidates: Candidate[] = [
   },
 ];
 
-const wasm = await readFile(fileURLToPath(import.meta.resolve("sax-wasm/lib/sax-wasm.wasm")));
+let wasm!: Uint8Array;
 
 // Every entry but ours only counts tags and throws the document away, so they
 // are all being flattered.
@@ -185,6 +192,44 @@ const xmlCandidates: Candidate[] = [
   },
 ];
 
+// The fixture wraps its rows in `{"items":[…]}`, which is the shape a JSON feed
+// actually ships: an array under a key, alongside a count.
+const jsonCandidates: Candidate[] = [
+  {
+    name: "ours (shipping)",
+    run: () => countOurs(jsonRows(bytesStream(jsonBytes), { path: "items" })),
+  },
+
+  {
+    // Not a candidate: it buffers the whole document, which is the constraint
+    // that ruled out PapaParse. Here to price what splitting costs against
+    // V8's own parser — the ceiling any hand-written JSON parser is bidding for.
+    name: "JSON.parse whole doc",
+    run: () => (JSON.parse(decoder.decode(jsonBytes)) as { items: { id?: unknown }[] }).items
+      .filter((r) => r.id).length,
+  },
+
+  {
+    // The library people reach for. Streams correctly, and pays a token event
+    // per key and per value for a document we only need cut into elements.
+    name: "stream-json",
+    run: () =>
+      new Promise<number>((resolve, reject) => {
+        let n = 0;
+        // `asStream()`, not the bare call: those return chain() stages.
+        const out = Readable.from(chunks(jsonBytes), { objectMode: false })
+          .pipe(jsonParser.asStream())
+          .pipe(pick.asStream({ filter: "items" }))
+          .pipe(streamArray.asStream());
+        out.on("data", (d: { value: { id?: unknown } }) => {
+          if (d.value.id) n++;
+        });
+        out.on("end", () => resolve(n));
+        out.on("error", reject);
+      }),
+  },
+];
+
 async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
   const t = performance.now();
   const rows = await c.run();
@@ -224,6 +269,24 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   if (counts.size !== 1) console.log(`\nWARNING: parsers disagree on the row count: ${[...counts].join(", ")}`);
 }
 
+// `pnpm bench:parsers` runs all three; `pnpm bench:parsers json xml` runs those.
+const only = process.argv.slice(2).map((s) => s.toLowerCase());
+const asked = (name: string) => only.length === 0 || only.includes(name);
+const unknown = only.filter((n) => !["csv", "xml", "json"].includes(n));
+if (unknown.length) throw new Error(`unknown format: ${unknown.join(", ")}. Pick from csv, xml, json.`);
+
 console.log(`Node ${process.version} (V8), ${CHUNK / 1024} KB chunks`);
-await table("CSV", csvBytes.byteLength / 1e6, csvCandidates);
-await table("XML", xmlBytes.byteLength / 1e6, xmlCandidates);
+
+if (asked("csv")) {
+  csvBytes = await bytesOf(feed({ rows: ROWS }));
+  await table("CSV", csvBytes.byteLength / 1e6, csvCandidates);
+}
+if (asked("xml")) {
+  xmlBytes = await bytesOf(feed({ rows: ROWS, format: "xml" }));
+  wasm = await readFile(fileURLToPath(import.meta.resolve("sax-wasm/lib/sax-wasm.wasm")));
+  await table("XML", xmlBytes.byteLength / 1e6, xmlCandidates);
+}
+if (asked("json")) {
+  jsonBytes = await bytesOf(feed({ rows: ROWS, format: "json" }));
+  await table("JSON", jsonBytes.byteLength / 1e6, jsonCandidates);
+}

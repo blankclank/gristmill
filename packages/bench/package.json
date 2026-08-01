@@ -12,13 +12,13 @@
   "dependencies": {
     "@gristmill/coerce": "workspace:*",
     "@gristmill/fixtures": "workspace:*",
-    "@standard-schema/spec": "^1.1.0",
+    "@gristmill/parsers": "workspace:*",
+    "@gristmill/sources": "workspace:*",
     "@sinclair/typebox": "^0.34.52",
+    "@standard-schema/spec": "^1.1.0",
     "ajv": "^8.20.0",
     "arktype": "^2.2.3",
-    "zod": "^4.4.3",
-    "@gristmill/parsers": "workspace:*",
-    "@gristmill/sources": "workspace:*"
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "csv-parse": "^7.0.1",
@@ -26,6 +26,7 @@
     "sax-wasm": "^3.1.4",
     "saxes": "^6.0.0",
     "saxophone": "^0.8.0",
+    "stream-json": "^3.5.0",
     "udsv": "^0.7.3"
   }
 }

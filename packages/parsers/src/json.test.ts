@@ -1,0 +1,123 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { feed, parseFields, PRESETS } from "@gristmill/fixtures";
+import { jsonRows, type JsonOptions } from "./json.ts";
+import { chunked, chunkedBytes, collect, latin1 } from "./testing.ts";
+
+const parse = (text: string, size = 4096, opts?: JsonOptions) =>
+  collect(jsonRows(chunked(text, size), opts));
+
+/** The fixture generator wraps its rows in `{"items":[…]}`. */
+const items: JsonOptions = { path: "items" };
+
+test("parses a wrapped array, nesting and repeated fields intact", async () => {
+  const rows = await collect(jsonRows(feed({ rows: 200, format: "json" }), items));
+  assert.equal(rows.length, 200);
+  assert.equal(rows[0]!.id, "p-0");
+  assert.equal(rows[199]!.id, "p-199");
+
+  const gmc = await collect(
+    jsonRows(feed({ rows: 3, format: "json", schema: parseFields(PRESETS.gmc) }), items),
+  );
+  const shipping = gmc[0]!.shipping as Record<string, unknown>;
+  assert.equal(typeof shipping.country, "string");
+  assert.ok(Array.isArray(gmc[0]!.additional_image_link));
+});
+
+test("a bare top-level array needs no path", async () => {
+  assert.deepEqual(await parse('[{"id":"a"},{"id":"b"}]', 4), [{ id: "a" }, { id: "b" }]);
+});
+
+test("an object document without a path fails loudly, never zero rows", async () => {
+  // The guess this refuses to make: `errors` is the first array, and defaulting
+  // to it imports nothing and says nothing.
+  await assert.rejects(
+    () => parse('{"errors":[],"products":[{"id":"a"}]}', 4),
+    /name the array of rows/,
+  );
+  assert.deepEqual(await parse('{"errors":[],"products":[{"id":"a"}]}', 4, { path: "products" }), [
+    { id: "a" },
+  ]);
+});
+
+test("path matches a root key, not a decoy inside a string or one nested deeper", async () => {
+  const decoy = '{"errors":[{"id":"nope"}],"products":[{"id":"a"}]}';
+  assert.deepEqual(await parse(decoy, 5, { path: "products" }), [{ id: "a" }]);
+
+  const quoted = '{"note":"beware \\"products\\":[{\\"id\\":\\"fake\\"}]","products":[{"id":"real"}]}';
+  assert.deepEqual(await parse(quoted, 3, { path: "products" }), [{ id: "real" }]);
+
+  const nested = '{"data":{"products":[{"id":"deep"}]}}';
+  await assert.rejects(() => parse(nested, 6, { path: "products" }), /no array of rows/);
+});
+
+test("escaped braces, brackets, quotes and backslashes stay inside their string", async () => {
+  const doc = '[{"a":"}]\\"","b":"trailing\\\\"},{"c":"[{,"}]';
+  assert.deepEqual(await parse(doc, 1), [{ a: '}]"', b: "trailing\\" }, { c: "[{," }]);
+});
+
+test("an unparseable element is reported and the rest of the catalogue survives", async () => {
+  let skipped = 0;
+  const rows = await collect(
+    jsonRows(feed({ rows: 500, format: "json", broken: 0.02 }), {
+      ...items,
+      onSkip: () => skipped++,
+    }),
+  );
+  assert.ok(skipped > 0, "a broken feed skipped nothing");
+  assert.equal(rows.length + skipped, 500);
+});
+
+test("a scalar, a null and a nested array are not rows", async () => {
+  let skipped = 0;
+  const rows = await parse('[1,null,"x",{"id":"a"},[2]]', 4, { onSkip: () => skipped++ });
+  assert.deepEqual(rows, [{ id: "a" }]);
+  assert.equal(skipped, 4);
+});
+
+test("a truncated download fails the run, it does not end it quietly", async () => {
+  await assert.rejects(() => parse('[{"id":"a"},{"id":"b"', 4), /unexpected end of input/);
+  await assert.rejects(() => parse('{"items":[{"id":"a"},', 4, items), /unexpected end of input/);
+  await assert.rejects(() => parse("", 4, items), /no array of rows/);
+});
+
+test("an element with no boundary cannot buffer the rest of the file", async () => {
+  await assert.rejects(
+    () => parse(`[{"a":"${"x".repeat(5000)}"}]`, 512, { maxRowChars: 1000 }),
+    /no element boundary/,
+  );
+});
+
+test("empty arrays, generous whitespace and junk after the array", async () => {
+  assert.deepEqual(await parse('{"items":[]}', 3, items), []);
+  assert.deepEqual(await parse('{ "items" : [ { "id" : "a" } ] }', 2, items), [{ id: "a" }]);
+  assert.deepEqual(await parse('{"items":[{"id":"a"}],"total":1}', 6, items), [{ id: "a" }]);
+});
+
+test("__proto__ in a feed does not reach the prototype", async () => {
+  const rows = await parse('[{"__proto__":{"pwned":1},"id":"a"}]', 4);
+  assert.equal(Object.getPrototypeOf(rows[0]!), Object.prototype);
+  assert.equal((({}) as Record<string, unknown>).pwned, undefined);
+});
+
+test("the result is identical whatever the chunk boundaries are", async () => {
+  const text = await new Response(feed({ rows: 40, format: "json" })).text();
+  const whole = await parse(text, 1 << 20, items);
+  assert.equal(whole.length, 40);
+  for (const size of [1, 2, 3, 7, 13, 64, 997]) {
+    assert.deepEqual(await parse(text, size, items), whole, `chunk size ${size}`);
+  }
+});
+
+test("encoding: a latin-1 feed decodes, and the default would have corrupted it", async () => {
+  const bytes = latin1('[{"title":"café"}]');
+  const rows = await collect(jsonRows(chunkedBytes(bytes, 3), { encoding: "iso-8859-1" }));
+  assert.deepEqual(rows, [{ title: "café" }]);
+
+  const wrong = await collect(jsonRows(chunkedBytes(bytes, 3)));
+  assert.deepEqual(wrong, [{ title: "caf�" }]);
+});
+
+test("encoding: an unknown label is refused, not silently utf-8", () => {
+  assert.throws(() => jsonRows(chunked("[]", 8), { encoding: "utf-9" }), RangeError);
+});

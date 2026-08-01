@@ -1,11 +1,12 @@
 // The lesson of these examples: one Product per store, one normalize per feed
 // shape. Both shapes live here so the claim is diffable — same fields, same
-// output, everything that differs between CSV and XML below a `normalize`.
+// output, everything that differs between a flat feed and a nested one below a
+// `normalize`.
 
 import { z } from "zod";
 import type { RunReport } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
-import type { Row, XmlNode } from "@gristmill/parsers";
+import type { Row } from "@gristmill/parsers";
 
 /**
  * The pipeline only calls `~standard`, so Valibot, ArkType or TypeBox+Ajv drop
@@ -43,14 +44,19 @@ export const csvProduct = (row: Row) => ({
   images: [row.img_0, row.img_1, row.img_2].filter(Boolean),
 });
 
-// Every XmlNode value is optional by construction, so narrowing is the caller's
-// job. A wrong guess becomes undefined and the row is rejected.
-const text = (v: XmlNode[string] | undefined): string | undefined =>
-  typeof v === "string" ? v : undefined;
-const list = (v: XmlNode[string] | undefined): string[] =>
+// Every value of a nested row is optional by construction, so narrowing is the
+// caller's job. A wrong guess becomes undefined and the row is rejected.
+const text = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const list = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 
-export const xmlProduct = (row: XmlNode) => {
+/**
+ * XML and JSON both arrive nested, with repeated fields already collapsed to an
+ * array — so they share one normalize rather than having one each. That is the
+ * finding, not a shortcut: what differs between those two feeds is the parser,
+ * and it stops at the parser. `XmlNode` and `JsonRow` are both this shape.
+ */
+export const nestedProduct = (row: Record<string, unknown>) => {
   const currency = text(row.currency);
   return {
     id: text(row.id),

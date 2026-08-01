@@ -1,6 +1,6 @@
 # gristmill
 
-**Bulk feed ingestion.** Streams large product feeds (CSV, XML, JSONL) out of object storage and
+**Bulk feed ingestion.** Streams large product feeds (CSV, XML, JSON) out of object storage and
 grinds them into a normalised store in bounded memory — a 40 GB file runs at the same RSS as a
 40 MB one. Memory is a function of batch size, not file size.
 
@@ -15,7 +15,7 @@ straight at `src/`. Every source and I/O call sits behind a port — `@gristmill
 ```
 packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — ships no `node:` imports
-  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML, no dependencies
+  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV, XML and JSON, no dependencies
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   sources/       @gristmill/sources       the SourceReaders — HTTP over global fetch, and files
   fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
@@ -39,11 +39,13 @@ pnpm test                 # node --test, no framework
 pnpm typecheck
 pnpm example:csv          # fetch a generated feed, parse it, print counts
 pnpm example:xml          # the same schema and sink, fed by nested XML
+pnpm example:json         # the same again, from a wrapped JSON array — `path` names the key
 pnpm example:gzip         # the same feed as a .csv.gz — one option differs
 pnpm example:file         # the same feed off local disk — one import differs
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
 pnpm bench:validators     # Standard Schema implementations
-pnpm bench:parsers        # CSV and XML parsers, in 64 KB chunks
+pnpm bench:parsers        # CSV, XML and JSON parsers, in 64 KB chunks
+pnpm bench:parsers json   # one format only — both benches take csv, xml, json
 pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahead behind it
 ```
 

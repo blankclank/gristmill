@@ -94,7 +94,7 @@ type IngestJob = {
   v: 1;                                    // versioned — envelopes outlive code
   jobId: string;                           // idempotency key
   source: { kind: "s3" | "file" | "http"; uri: string; etag?: string };
-  format: "csv" | "xml" | "jsonl";
+  format: "csv" | "xml" | "json";
   tenant: string;
   mode: "full" | "delta";
   attempt: number;
@@ -209,7 +209,7 @@ every source has the problem and the budget belongs next to `batchSize`.
 
 ---
 
-## Parsing: both parsers ended up hand-written
+## Parsing: all three parsers ended up hand-written
 
 Only streaming parsers were considered. PapaParse and csv-simple-parser are the fast ones people
 reach for, both need the whole document in memory, and that fails constraint 1 before throughput
@@ -218,7 +218,8 @@ to the number `71`, silently repairs malformed nesting, and throws on an element
 `__proto__`, which is legal XML the fixture suite tests for.
 
 `pnpm bench:parsers` runs the candidates over generated feeds in 64 KB chunks, which is what an
-HTTP body actually delivers:
+HTTP body actually delivers. It takes formats — `pnpm bench:parsers json` builds only that feed
+and runs only that table:
 
 ```
 CSV — 200,000 rows, 53 MB          XML — 200,000 rows, 97 MB
@@ -251,6 +252,51 @@ entities — `Steel &amp; Oak` and `caf&#233;` arrive raw, attributes come back 
 string, and malformed input neither errors nor finishes: the run hangs. `htmlparser2` applies HTML
 error recovery even in `xmlMode`, so `<item><title>dangling<item>` invents the missing close tags
 rather than failing, yielding plausible rows with silently wrong nesting. Worse than an error.
+
+### JSON: split the document, never parse it
+
+```
+JSON — 200,000 rows, 81 MB. Its own run: `ours` on CSV measured 713k in the
+same one, so the cross-format ratio holds and the table above does not.
+
+parser                      rows/s   vs      note
+JSON.parse whole doc         747k   0.60x    buffers the document; not a candidate
+ours                         450k   1.00x    ships
+stream-json                   30k  15.09x    streams correctly, 15x slower
+```
+
+`jsonRows` tracks two things and nothing else: whether it is inside a string, and how deep the
+nesting is. That is enough to find where each element of the row array begins and ends, and
+`JSON.parse` turns the span into a value. Escapes cannot fool it — `[` is six characters and
+only a raw `[` counts.
+
+**The baseline is the argument.** `JSON.parse` over the whole document in memory is the ceiling
+any JSON parser is bidding against, it is written in C++, and it fails constraint 1 by definition.
+Splitting reaches 60% of it while streaming, so a hand-written value parser is playing for at most
+1.66x against V8 — and would have to reimplement numbers, escapes and surrogate pairs to collect
+it. Splitting is the part JavaScript can win; parsing is not.
+
+**`stream-json` is 15x slower**, and the reason is structural rather than fixable: it emits a
+token per key, per value and per punctuation mark, then reassembles objects from them. It streams
+correctly and its API is fine. It is paying to tokenise a document we only need cut into pieces.
+
+**The array has to be named.** `jsonRows` takes `path`, the root-level key holding the rows, and
+refuses to guess when a document is an object. The guess was built first and measured failing:
+given `{"errors":[],"products":[…]}` a first-array default imports zero rows and reports success.
+Both decoys — an empty `errors`, a `warnings` array of strings — are ordinary API-wrapper shapes.
+A document that *is* an array needs no path, because there is nothing to name. Same rule as
+`encoding`: stated, never sniffed.
+
+**A bad element skips, a truncated one is fatal**, and the split is structural rather than
+a preference. `{"id":"1",}` is brace-balanced, so `JSON.parse` rejects it while the scanner stays
+correctly positioned and the next element still parses. An element that never closes leaves the
+nesting count wrong, and JSON has no landmark to resync to — a newline means nothing. So an array
+that never closes fails the run, the way an unclosed XML tag does. A feed cut off mid-download
+must not report a short success.
+
+Rows come out of `JSON.parse`, so `__proto__` needs no defence here: parsing *defines* the key
+rather than assigning it, and the prototype is untouched. Spreading a row downstream is what would
+reach the setter. XML needed a null prototype because it builds nodes by assignment.
 
 ### The first conclusion was that XML keeps its dependency. That was wrong.
 
@@ -295,7 +341,7 @@ Each parser exports its own row type, and that type flows to `normalize`, `valid
 |---|---|
 | `csvRows` | `Record<string, string>` — flat, every value a string |
 | `xmlRows` | `XmlNode` — nested, attributes included |
-| `jsonlRows` | `unknown` — one parsed value per line (not built) |
+| `jsonRows` | `Record<string, unknown>` — one element of the row array, types as the feed sent them |
 
 ```ts
 type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
@@ -499,7 +545,7 @@ nothing.
   bug, not just a perf one. The decoder lives in each parser rather than in the pipeline: it is
   the one transform that turns bytes into text, so hoisting it would change every parser's input
   type to buy one deduplicated line.
-- **Encoding is stated, never sniffed.** `encoding` on `CsvOptions` and `XmlOptions` takes any
+- **Encoding is stated, never sniffed.** `encoding` on `CsvOptions`, `XmlOptions` and `JsonOptions` takes any
   TextDecoder label. A windows-1252 feed read as UTF-8 does not fail — it corrupts every accented
   title and says nothing — and a transcoded feed's own `<?xml encoding=?>` is the thing most
   likely to be lying. The label is a plain `string` because the WHATWG registry aliases everything
@@ -509,7 +555,7 @@ nothing.
   label still corrupts quietly — `latin-1` bytes read as UTF-8 give `caf�` and no error. The
   fix exists and is one option, but it kills a 40 GB import over a single junk byte, which real
   feeds contain. Add it when a caller wants that trade, not before.
-- **Neither parser handles a BOM.** `TextDecoder` strips one for the encoding it was given, chunk
+- **No parser handles a BOM.** `TextDecoder` strips one for the encoding it was given, chunk
   boundaries included. `csv.ts` carried a hand-rolled U+FEFF check for this; deleting it changed
   no test, because the only thing it ever caught was a second BOM.
 - Chunk size 64 KB–1 MB, capped by `chunkBytes` rather than by whatever the source hands over.
@@ -537,7 +583,8 @@ In rough dependency order. Each is a phase, not a sprint.
 2. **`SourceReader` S3 adapter.** `GetObject` is the whole of what `run()` asks for. The port
    already takes a range, and still nothing calls it with one.
 3. **`JobIngress` port and one queue adapter.** Heartbeat, retry, DLQ.
-4. **JSONL parser**, behind the same interface as CSV and XML.
+4. **JSONL parser**, if a feed ever sends one. The JSON providers ship a wrapped array, which
+   `jsonRows` reads; newline-delimited JSON is a different 30 lines with no caller yet.
 5. **Kafka adapter.** Pause/resume, offset commit on completion.
 6. **SSE frontend** as an `EventPublisher` subscriber — not wired into the pipeline, just another
    subscriber. `fixtures/src/serve.ts` is the `node:http` bridge to reuse.

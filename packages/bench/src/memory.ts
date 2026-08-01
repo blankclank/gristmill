@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
-import { csvRows, xmlRows } from "@gristmill/parsers";
+import { csvRows, jsonRows, xmlRows } from "@gristmill/parsers";
 
 const SIZES = [200_000, 600_000, 1_200_000];
 const CHUNK = 64 * 1024; // what an HTTP body actually hands over
@@ -22,8 +22,17 @@ const THROTTLE = 40_000_000;
 /** Read-ahead sizes, in bytes: that table measures the transport, not the rows. */
 const BYTE_SIZES = [50_000_000, 100_000_000, 200_000_000];
 
-type Format = "csv" | "xml";
+const FORMATS = ["csv", "xml", "json"] as const;
+type Format = (typeof FORMATS)[number];
 const mb = (n: number) => +(n / 1e6).toFixed(1);
+
+/** The fixture wraps its rows in `{"items":[…]}`; the other two need no options. */
+const parserFor = (format: Format) =>
+  format === "csv"
+    ? csvRows
+    : format === "xml"
+      ? xmlRows
+      : (s: ReadableStream<Uint8Array>) => jsonRows(s, { path: "items" });
 
 /** One measurement, in this process. Invoked as a child; see below. */
 async function measure(format: Format, url: string) {
@@ -63,7 +72,7 @@ async function measure(format: Format, url: string) {
 
   let peakRss = 0;
   let rows = 0;
-  const reader = (format === "csv" ? csvRows : xmlRows)(source).getReader();
+  const reader = parserFor(format)(source).getReader();
   const t = performance.now();
   for (;;) {
     const { done } = await reader.read();
@@ -98,10 +107,16 @@ const output = (args: string[]) =>
     p.on("close", () => ok(out));
   });
 
+// A child is invoked with both; one argument alone is `pnpm bench:memory json`,
+// which runs that format's table only.
 const [, , childFormat, childUrl] = process.argv;
-if (childFormat) {
-  console.log(JSON.stringify(await measure(childFormat as Format, childUrl!)));
+if (childFormat && childUrl) {
+  console.log(JSON.stringify(await measure(childFormat as Format, childUrl)));
 } else {
+  const only = childFormat?.toLowerCase();
+  if (only && !(FORMATS as readonly string[]).includes(only)) {
+    throw new Error(`unknown format: ${only}. Pick from ${FORMATS.join(", ")}.`);
+  }
   const server = fileURLToPath(import.meta.resolve("@gristmill/fixtures/server"));
   const port = 8000 + Math.floor(Math.random() * 1000);
   const origin = `http://localhost:${port}`;
@@ -129,7 +144,7 @@ if (childFormat) {
     `Node ${process.version} (V8), ${CHUNK / 1024} KB chunks, over HTTP, ` +
       `one process per measurement`,
   );
-  for (const format of ["csv", "xml"] as Format[]) {
+  for (const format of FORMATS.filter((f) => only === undefined || f === only)) {
     console.log(`\n${format.toUpperCase()}\n`);
     console.log(
       "     rows   full speed             throttled to 40 MB/s      unread   retained",
@@ -156,17 +171,20 @@ if (childFormat) {
     return JSON.parse(out) as { readMb: number; peakRssMb: number };
   };
 
-  console.log("\nREAD-AHEAD — consumer held to 20 MB/s, source unthrottled\n");
-  console.log("      feed   peak RSS");
-  for (const bytes of BYTE_SIZES) {
-    const r = await readAhead(bytes);
-    console.log(`${`${mb(bytes)} MB`.padStart(10)}   ${`${r.peakRssMb} MB`.padStart(8)}`);
+  // Skipped when a format was named: it parses nothing, so it has no format.
+  if (only === undefined) {
+    console.log("\nREAD-AHEAD — consumer held to 20 MB/s, source unthrottled\n");
+    console.log("      feed   peak RSS");
+    for (const bytes of BYTE_SIZES) {
+      const r = await readAhead(bytes);
+      console.log(`${`${mb(bytes)} MB`.padStart(10)}   ${`${r.peakRssMb} MB`.padStart(8)}`);
+    }
+    console.log(
+      "\nFlat across the sweep, not the absolute number, is the result. No test in\n" +
+        "the suite covers this: one that reads as fast as it can never builds a\n" +
+        "read-ahead queue in the first place.",
+    );
   }
-  console.log(
-    "\nFlat across the sweep, not the absolute number, is the result. No test in\n" +
-      "the suite covers this: one that reads as fast as it can never builds a\n" +
-      "read-ahead queue in the first place.",
-  );
 
   proc.kill();
 }

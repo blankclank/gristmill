@@ -85,3 +85,8 @@ export async function csvFile(path: string, rows: number): Promise<string> {
 export const xmlFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&format=xml&ns=g` +
   `&fields=${FIELDS},shipping.country:countryCode,shipping.price:priceIso`;
+
+/** The same nesting as the XML feed, wrapped in `{"items":[…]}` the way JSON feeds ship. */
+export const jsonFeed = (origin: string, rows: number): string =>
+  `${origin}/feed?rows=${rows}&bad=${BAD}&format=json` +
+  `&fields=${FIELDS},shipping.country:countryCode,shipping.price:priceIso`;

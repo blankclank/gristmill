@@ -16,14 +16,15 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 185 tests green — gzip unzips itself, and `RunReport` carries the source stat |
-| CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
+| `run()` pipeline, batching, metrics, issue reporting | done, 196 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| CSV + XML + JSON parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
-| S3, ingress, events, JSONL | not started |
+| S3, ingress, events | not started |
+| JSONL | deferred, deliberately — feature 9 has no caller and never had one |
 
 Two corrections worth recording, because both were believed otherwise:
 
@@ -158,6 +159,30 @@ Build all three together with the poller, against a fixture that can 405 a HEAD 
 `run()` learned the etag and size from `open()`, logged them, and dropped them. A caller cannot
 skip an unchanged feed without them. `RunReport` now ends with `source: SourceStat`. Two lines.
 
+### 5. JSON parser — **done**
+
+`packages/parsers/src/json.ts`. `jsonRows(bytes, { path })` reads a wrapped array —
+`{"total":100,"products":[…]}` — which is the shape a JSON feed actually ships. 450k rows/s and
+181 MB/s; `bench:memory json` holds peak RSS at 130 MB for 200k rows and 146 MB for 1.2M, so the
+sweep is flat where it matters. DESIGN.md has the table and the reasoning; what the plan did not
+say:
+
+- **This is the format that had callers, and the roadmap had the wrong one.** Feature 9 planned
+  JSONL off a count of "3 JSON providers". Two of the three ship a wrapped array and the third is
+  not a feed at all — it is a paginated API. Nothing sends newline-delimited JSON.
+- **Never parse, only split.** The scanner tracks string state and nesting depth and hands each
+  element's span to `JSON.parse`. Measured at 60% of `JSON.parse` over the whole buffered
+  document, so a hand-written value parser plays for 1.66x against V8's C++ one. `stream-json`,
+  the library for this, is 15x slower than splitting — it tokenises what only needs cutting.
+- **The default was built, measured failing, and deleted.** "First array in the document" reads
+  `{"errors":[],"products":[…]}` as zero rows and reports success. `path` is now required unless
+  the document *is* the array, and an object without one throws before reading a row.
+- **A truncated array fails the run.** A bad element skips like a bad CSV row — `{"id":"1",}` is
+  brace-balanced, so the scanner stays positioned — but nesting that never closes has nothing to
+  resync to, and a half-downloaded feed must not look like a short one.
+- **`bench:parsers` and `bench:memory` now take a format**, because building a 97 MB XML fixture
+  to run the JSON table wastes a minute per run.
+
 ---
 
 ## Tier 2 — survive a 40 GB feed (a week)
@@ -207,15 +232,18 @@ alongside it, or at-least-once delivery imports the same feed twice.
 A redelivered job restarts from zero — `run()` reads a feed whole or not at all, so the dedupe
 table is the only thing standing between at-least-once delivery and a doubled import.
 
-### 9. JSONL parser
+### 9. JSONL parser — **not until a feed sends one**
 
-`Record<string, unknown>` per line, behind the same interface as CSV and XML. Three of the 16 real
-providers are JSON. Genuinely small — split on `\n`, `JSON.parse`, and repeat CSV's `maxRowChars`
-and `onSkip` policy: they are options on `CsvOptions`, not shared code, so this copies the shape
-rather than importing it. It ranks here only because none of those three are urgent.
+The count that put this on the roadmap was wrong: the JSON providers ship a wrapped array, which
+feature 5 now reads. Not one of the 16 sends newline-delimited JSON.
 
-`IngestJob.format` already lists `"jsonl"` — the fourth port with no caller, and the cheapest one
-to close.
+It stays cheap whenever it is wanted — ~30 lines, and it shares nothing with `jsonRows`, since
+there is no array and no depth to track. A raw newline inside a JSON string is illegal, so
+`split("\n")` is safe rather than lucky; the rest is `JSON.parse` per line with CSV's
+`maxRowChars` and `onSkip` policy. A sketch measured 686k rows/s.
+
+Building it now would be the mistake this file has recorded three times: a port with no caller.
+`IngestJob.format` listing `"jsonl"` is not a caller — and it now reads `"json"` instead.
 
 ### 10. Kafka adapter
 

@@ -9,7 +9,7 @@
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { xmlRows } from "@gristmill/parsers";
-import { productSchema, summarize, xmlProduct } from "./lib/product.ts";
+import { nestedProduct, productSchema, summarize } from "./lib/product.ts";
 import { startFixture, xmlFeed } from "./lib/fixture.ts";
 
 const ROWS = 1_000_000;
@@ -25,7 +25,7 @@ const report = await run({
   batchSize: BATCH_SIZE,
 
   parse: (bytes) => xmlRows(bytes),
-  normalize: xmlProduct,
+  normalize: nestedProduct,
   schema: productSchema,
 
   sink(batch) {
