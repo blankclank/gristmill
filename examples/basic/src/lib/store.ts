@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import type { productSchema } from "./product.ts";
@@ -11,23 +12,7 @@ export type Store = Disposable & {
   close(): void;
 };
 
-/**
- * Change detection, not integrity: a collision costs one missed update.
- *
- * ponytail: swap in `createHash("sha256")` if a missed update is ever unacceptable.
- */
-function rowHash(s: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 2654435761);
-    h2 = Math.imul(h2 ^ c, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return String(4294967296 * (2097151 & h2) + (h1 >>> 0));
-}
+const rowHash = (s: string): string => createHash("sha256").update(s).digest("base64");
 
 export function openStore(path: string): Store {
   const db = new DatabaseSync(path);
