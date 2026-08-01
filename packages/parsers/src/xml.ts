@@ -323,18 +323,27 @@ export function xmlRows(
         continue;
       }
 
-      const end = tagEnd(pos);
-      if (end === -1) {
+      let e = pos + 1;
+      while (e < buf.length) {
+        const c = buf.charCodeAt(e);
+        // A quote ends the name, or `<a"b>` takes the `>` shortcut below past the scan that tracks it.
+        if (isSpace(c) || c === SLASH || c === GT || c === QUOTE || c === APOS) break;
+        e++;
+      }
+      if (e >= buf.length) {
         if (!final) return pos;
         fail("unterminated start tag", pos);
       }
-      let e = pos + 1;
-      while (e < end) {
-        const c = buf.charCodeAt(e);
-        if (isSpace(c) || c === SLASH || c === GT) break;
-        e++;
-      }
       if (e === pos + 1) fail("`<` must be escaped as `&lt;`", pos);
+      let end;
+      if (buf.charCodeAt(e) === GT) end = e + 1;
+      else {
+        end = tagEnd(e - 1); // no quote can precede `e`, so the scan starts where the name ended
+        if (end === -1) {
+          if (!final) return pos;
+          fail("unterminated start tag", pos);
+        }
+      }
 
       const selfClosing = buf.charCodeAt(end - 2) === SLASH;
       if (beginTag(buf.slice(pos + 1, e))) attributes(e, selfClosing ? end - 2 : end - 1);

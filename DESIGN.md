@@ -196,47 +196,75 @@ HTTP body actually delivers. It takes formats — `pnpm bench:parsers json` buil
 and runs only that table:
 
 ```
-CSV — 200,000 rows, 53 MB          XML — 200,000 rows, 97 MB
-parser            rows/s   vs      parser                  rows/s   vs     usable
-uDSV              1,578k  0.51x    saxes, tags only          260k  0.80x   —
-ours                803k  1.00x    saxophone, tags only      209k  0.99x   no
-csv-parse           136k  5.92x    ours                      207k  1.00x   ships
-                                   htmlparser2, tags only    203k  1.02x   no
-                                   sax-wasm, tags only       110k  1.89x   yes
+CSV — 200,000 rows, 53 MB                  XML — 200,000 rows, 97 MB
+parser        rows/s   vs ours             parser        rows/s   vs ours
+uDSV          1,282k   1.84x faster        saxes           260k   1.08x faster  tags only
+ours            697k        —              ours            240k        —        builds a node per row
+csv-parse       135k   5.17x slower        htmlparser2     210k   1.15x slower  tags only
+                                           saxophone       201k   1.19x slower  tags only
+                                           sax-wasm        107k   2.25x slower  tags only
 ```
 
-The `tags only` rows build no rows — they count tag events and throw the document away, so each
-is that library's ceiling rather than a candidate. Ours is the only XML entry that materialises a
-node per row, and it lands *among* those ceilings rather than behind them: saxophone and
-htmlparser2 sit within 3% either side, which is a tie rather than a win, and only `saxes` is
-clearly ahead. Both of the two it ties with are unusable for the reasons below, so the tie costs
-nothing — but the earlier claim that it cleared every ceiling but one did not survive a re-run.
+Every number is against ours, not against the fastest row: the fastest row is usually a ceiling
+nothing can ship. The `tags only` rows count tag events and throw the document away, so each is
+that library's ceiling rather than a candidate, and ours is the only XML entry that materialises a
+node per row. Ours does that 8% off the best of those ceilings, and the two that used to tie with
+it are now 15 and 19% behind.
 
-**`csv-parse` is 5.9x slower than 70 lines of hand-written scanning.** The memory argument that
+Ours *at* its own ceiling is 444k rows/s — the same tokeniser with node building removed, measured
+once off the bench to size the remaining work. Tokenising is 54% of the parse and materialising a
+node is the other 46%, so the libraries above are being compared against the half of our work they
+also do, and losing it by 1.7x.
+
+**`csv-parse` is 5.2x slower than 70 lines of hand-written scanning.** The memory argument that
 originally justified it does not separate them — both stream, both stay flat — so the constraint
 that ruled out PapaParse never distinguished these two at all.
 
-**uDSV is 2x faster still and was rejected on correctness.** Given a three-column header and a
+**uDSV is 1.9x faster still and was rejected on correctness.** Given a three-column header and a
 short row it merges that row with the next instead of padding: `1,ok` followed by `2,ok,9.99`
 comes back as one record with `title: "ok\n2"`. Ragged rows are routine in affiliate feeds, and
 fusing two products into one is worse than any throughput number is good.
 
-**The two libraries ours ties with both fail on semantics.** `saxophone` does not decode
+**The two libraries ours used to tie with both fail on semantics.** `saxophone` does not decode
 entities — `Steel &amp; Oak` and `caf&#233;` arrive raw, attributes come back as an unparsed
 string, and malformed input neither errors nor finishes: the run hangs. `htmlparser2` applies HTML
 error recovery even in `xmlMode`, so `<item><title>dangling<item>` invents the missing close tags
 rather than failing, yielding plausible rows with silently wrong nesting. Worse than an error.
 
+### What else was measured on the parsers, and did not survive
+
+The XML tokeniser used to scan every start tag twice: once to the `>` with the attribute-aware
+quote tracking, then again from `<` to find where the name ended. Finding the name first and
+skipping the second scan entirely when it ends on `>` — which `<title>` and every other bare tag
+does — is 8% of the whole parse, and is the only optimisation of the four tried that paid. A quote
+has to end the name as well as a space does, or `<a"b>` reaches that shortcut and the scan that
+tracks quotes never sees it; that costs 1.4% back and keeps malformed input fatal.
+
+The four that did not pay:
+
+- **Interning tag names by depth**, so a repeated `<title>` is a `startsWith` against the last name
+  at that depth instead of a fresh slice and a `Map` hash: 0%. Measured alone it was inside noise,
+  and stacked on the scan change it was slower than the scan change by itself.
+- **Plain `{}` nodes instead of null-prototype ones**, with `Object.hasOwn` and a `defineProperty`
+  for `__proto__` to keep the semantics: 4%, which is inside this machine's run-to-run spread, in
+  exchange for hand-rolling the guard the null prototype gives for free.
+- **A quote-free fast path for CSV rows** — `indexOf("\n")` then `split(",")`, which is 23% faster
+  than the character loop on rows that qualify. On the generated feed 4% of rows qualify: a title
+  with a comma in it quotes the field, and affiliate feeds are made of those. Dead code by
+  construction.
+- **Reusing one `fields` array across CSV rows** instead of allocating per row: 0%. A short-lived
+  array is what the young generation is for.
+
 ### JSON: split the document, never parse it
 
 ```
-JSON — 200,000 rows, 81 MB. Its own run: `ours` on CSV measured 713k in the
-same one, so the cross-format ratio holds and the table above does not.
+JSON — 200,000 rows, 81 MB. Every table on this page is from one run of
+`pnpm bench:parsers`, so the cross-format ratios hold too.
 
-parser                      rows/s   vs      note
-JSON.parse whole doc         747k   0.60x    buffers the document; not a candidate
-ours                         450k   1.00x    ships
-stream-json                   30k  15.09x    streams correctly, 15x slower
+parser        rows/s   vs ours
+JSON.parse      714k   1.64x faster   buffers the document; not a candidate
+ours            436k        —         ships
+stream-json      30k  14.78x slower   streams correctly, 15x slower
 ```
 
 `jsonRows` tracks two things and nothing else: whether it is inside a string, and how deep the
@@ -246,8 +274,8 @@ only a raw `[` counts.
 
 **The baseline is the argument.** `JSON.parse` over the whole document in memory is the ceiling
 any JSON parser is bidding against, it is written in C++, and it fails constraint 1 by definition.
-Splitting reaches 60% of it while streaming, so a hand-written value parser is playing for at most
-1.66x against V8 — and would have to reimplement numbers, escapes and surrogate pairs to collect
+Splitting reaches 61% of it while streaming, so a hand-written value parser is playing for at most
+1.64x against V8 — and would have to reimplement numbers, escapes and surrogate pairs to collect
 it. Splitting is the part JavaScript can win; parsing is not.
 
 **`stream-json` is 15x slower**, and the reason is structural rather than fixable: it emits a
@@ -291,18 +319,17 @@ range still reproduces. That is also why the tiers cannot be asserted with liter
 ### JSONL: already cut into pieces, and nothing left to win
 
 ```
-JSONL — 200,000 rows, 81 MB. Same run: `ours` on JSON measured 447k, so the
-1.5x is a like-for-like ratio and not two machines.
+JSONL — 200,000 rows, 81 MB.
 
-parser                         rows/s   vs      note
-ours                            667k   1.00x    ships
-split + JSON.parse, buffered    648k   1.03x    buffers the document; not a candidate
+parser                rows/s   vs ours
+split + JSON.parse      712k   1.12x faster   buffers the document; not a candidate
+ours                    634k        —         ships
 ```
 
-**Streaming this format is free, which is the whole result.** `jsonRows` reaches 60% of
+**Streaming this format is free, which is the whole result.** `jsonRows` reaches 61% of
 `JSON.parse` over the buffered document; `jsonlRows` *is* its own baseline — buffering the file and
-splitting it in memory measures the same 3% either way. There is no envelope to walk and no nesting
-to track, so both arms do the identical work: find a newline, hand the span to `JSON.parse`. Being
+splitting it in memory lands within 15% either way. There is no envelope to walk and no nesting to
+track, so both arms do the identical work: find a newline, hand the span to `JSON.parse`. Being
 1.5x faster than `jsonRows` on the same rows is that difference, not a better parser.
 
 No library entry in the table. `stream-json` ships a JSONL parser, and it is the same tokeniser the

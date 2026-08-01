@@ -38,7 +38,8 @@ function* chunks(bytes: Uint8Array): Generator<Uint8Array> {
   for (let at = 0; at < bytes.byteLength; at += CHUNK) yield bytes.subarray(at, at + CHUNK);
 }
 
-type Candidate = { name: string; run: () => Promise<number> | number };
+/** `note` is what the number means, not what the library is: `vs ours` is unreadable without it. */
+type Candidate = { name: string; note: string; run: () => Promise<number> | number };
 
 const bytesStream = (bytes: Uint8Array) =>
   new ReadableStream<Uint8Array>({
@@ -69,12 +70,13 @@ const countCsvParse = async () => {
 };
 
 const csvCandidates: Candidate[] = [
-  { name: "csv-parse (replaced)", run: countCsvParse },
+  { name: "csv-parse", note: "replaced by ours", run: countCsvParse },
 
-  { name: "ours (shipping)", run: () => countOurs(csvRows(bytesStream(csvBytes))) },
+  { name: "ours", note: "ships", run: () => countOurs(csvRows(bytesStream(csvBytes))) },
 
   {
     name: "uDSV",
+    note: "fuses ragged rows",
     run: () => {
       let n = 0;
       const text = decoder.decode(csvBytes.subarray(0, CHUNK));
@@ -95,11 +97,12 @@ let wasm!: Uint8Array;
 
 // Every entry but ours only counts tags and throws the document away.
 const xmlCandidates: Candidate[] = [
-  { name: "ours (shipping)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
+  { name: "ours", note: "ships, builds a node per row", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
 
   {
     // Correct, but peak RSS climbs with feed length: an object per element.
-    name: "saxes (replaced), tags only",
+    name: "saxes",
+    note: "tags only, replaced by ours",
     run: () => {
       let n = 0;
       let depth = 0;
@@ -116,7 +119,8 @@ const xmlCandidates: Candidate[] = [
 
   {
     // Unusable: xmlMode still applies HTML error recovery, so a corrupt feed yields wrong nesting.
-    name: "htmlparser2, tags only",
+    name: "htmlparser2",
+    note: "tags only, invents nesting",
     run: () => {
       let n = 0;
       let depth = 0;
@@ -137,7 +141,8 @@ const xmlCandidates: Candidate[] = [
 
   {
     // Unusable: no entity decoding, unparsed attributes, and malformed input hangs.
-    name: "saxophone, tags only",
+    name: "saxophone",
+    note: "tags only, no entity decoding",
     run: () =>
       new Promise<number>((resolve, reject) => {
         let n = 0;
@@ -156,7 +161,8 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    name: "sax-wasm, tags only",
+    name: "sax-wasm",
+    note: "tags only",
     run: async () => {
       let n = 0;
       let depth = 0;
@@ -176,13 +182,15 @@ const xmlCandidates: Candidate[] = [
 
 const jsonCandidates: Candidate[] = [
   {
-    name: "ours (shipping)",
+    name: "ours",
+    note: "ships",
     run: () => countOurs(jsonRows(bytesStream(jsonBytes), { path: "items" })),
   },
 
   {
     // Not a candidate: buffers the whole document. The ceiling, not a target.
-    name: "JSON.parse whole doc",
+    name: "JSON.parse",
+    note: "buffers the document",
     run: () => (JSON.parse(decoder.decode(jsonBytes)) as { items: { id?: unknown }[] }).items
       .filter((r) => r.id).length,
   },
@@ -190,6 +198,7 @@ const jsonCandidates: Candidate[] = [
   {
     // Streams correctly, but pays a token event per key and value.
     name: "stream-json",
+    note: "a token event per key and value",
     run: () =>
       new Promise<number>((resolve, reject) => {
         let n = 0;
@@ -209,11 +218,12 @@ const jsonCandidates: Candidate[] = [
 
 // No library entry: nothing else streams newline-delimited JSON without buffering.
 const jsonlCandidates: Candidate[] = [
-  { name: "ours (shipping)", run: () => countOurs(jsonlRows(bytesStream(jsonlBytes))) },
+  { name: "ours", note: "ships", run: () => countOurs(jsonlRows(bytesStream(jsonlBytes))) },
 
   {
     // Not a candidate: buffers the document. The ceiling, not a target.
-    name: "split + JSON.parse, buffered",
+    name: "split + JSON.parse",
+    note: "buffers the document",
     run: () =>
       decoder
         .decode(jsonlBytes)
@@ -230,7 +240,7 @@ async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
 }
 
 async function table(title: string, mb: number, candidates: Candidate[]) {
-  const results: { name: string; ms: number; rows: number }[] = [];
+  const results: { name: string; note: string; ms: number; rows: number }[] = [];
   for (const c of candidates) {
     await measure(c); // warm the JIT
     let best = Infinity;
@@ -240,21 +250,23 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
       rows = r.rows;
       if (r.ms < best) best = r.ms;
     }
-    results.push({ name: c.name, ms: best, rows });
+    results.push({ name: c.name, note: c.note, ms: best, rows });
   }
 
   results.sort((a, b) => a.ms - b.ms);
-  const fastest = results[0]!.ms;
+  // Against ours, not against the fastest: the fastest row is often a ceiling nothing can ship.
+  const ours = results.find((r) => r.name === "ours")!.ms;
   console.log(`\n${title} — ${ROWS.toLocaleString()} rows, ${mb.toFixed(0)} MB, best of ${REPEATS}\n`);
   console.log(
-    `${"parser".padEnd(28)} ${"rows/sec".padStart(10)} ${"MB/sec".padStart(10)} ` +
-      `${"ms".padStart(8)} ${"vs best".padStart(8)} ${"rows".padStart(9)}`,
+    `${"parser".padEnd(20)} ${"rows/sec".padStart(10)} ${"MB/sec".padStart(8)} ` +
+      `${"ms".padStart(7)} ${"vs ours".padStart(15)}  note`,
   );
   for (const r of results) {
+    const vs = r.ms <= ours ? `${(ours / r.ms).toFixed(2)}x faster` : `${(r.ms / ours).toFixed(2)}x slower`;
     console.log(
-      `${r.name.padEnd(28)} ${Math.round(ROWS / (r.ms / 1000)).toLocaleString().padStart(10)} ` +
-        `${(mb / (r.ms / 1000)).toFixed(0).padStart(10)} ${r.ms.toFixed(0).padStart(8)} ` +
-        `${(r.ms / fastest).toFixed(2).padStart(7)}x ${r.rows.toLocaleString().padStart(9)}`,
+      `${r.name.padEnd(20)} ${Math.round(ROWS / (r.ms / 1000)).toLocaleString().padStart(10)} ` +
+        `${(mb / (r.ms / 1000)).toFixed(0).padStart(8)} ${r.ms.toFixed(0).padStart(7)} ` +
+        `${(r.name === "ours" ? "—" : vs).padStart(15)}  ${r.note}`,
     );
   }
 
