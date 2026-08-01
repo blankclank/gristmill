@@ -235,7 +235,9 @@ anyone reads its output, so `pipeThrough` let the source run at full speed behin
 Two consequences, both measured before the fix:
 
 - **RSS stopped being a horizontal line**, by about +40 MB per doubling of the *compressed* size.
-  **The drain is gone and the climb is not.** `bench:memory`, consumer held to 20 MB/s:
+  Fixing the drain did not fix that, which is what sent this feature looking further. Everything in
+  this bullet is `DecompressionStream`, the inflater that no longer ships — `bench:memory` today
+  prints the flat line instead. Consumer held to 20 MB/s:
 
   | feed | plain RSS | plain ext | wire | gzip RSS | gzip ext |
   |---|---|---|---|---|---|
@@ -260,31 +262,41 @@ Two consequences, both measured before the fix:
   retained, and not a queue. Calling `gc()` every 200 chunks barely dents the peak (109.5 → 107.2
   MB), so allocation outruns collection rather than the collector being merely lazy.
 
-  **Under a memory limit it does not plateau — it dies.** The runs above are unconstrained, where
+  **Under a memory limit it did not plateau — it died.** The runs above are unconstrained, where
   V8 has no reason to collect what is not in its way, so they could not tell a cosmetic peak from a
-  broken constraint. In a container with swap off, `docker run --rm -m CAP --memory-swap CAP` over
-  the same script, the smallest limit each feed survives:
+  broken constraint. In a container with swap off, `docker run --rm -m CAP --memory-swap CAP`, the
+  smallest limit each feed survived:
 
-  | feed | plain | gzip |
-  |---|---|---|
-  | 200 MB | — | ≤128 MB |
-  | 400 MB | — | 192 MB |
-  | 800 MB | ≤96 MB | 256 MB — 192 is OOM-killed |
-  | 1600 MB | ≤96 MB | 512 MB — 384 is OOM-killed |
+  | feed | plain | gzip, `DecompressionStream` | gzip, `node:zlib` |
+  |---|---|---|---|
+  | 200 MB | — | ≤128 MB | ≤96 MB |
+  | 400 MB | — | 192 MB | ≤96 MB |
+  | 800 MB | ≤96 MB | 256 MB — 192 is OOM-killed | ≤96 MB |
+  | 1600 MB | ≤96 MB | 512 MB — 384 is OOM-killed | **96 MB** |
 
-  Plain is flat: 1600 MB of feed finishes in a 96 MB container, which is constraint 1 doing exactly
-  what it promises. **The gzip floor doubles as the feed doubles**, so on that path memory is a
-  function of file size and not of batch size. Extrapolated to the 40 GB feed the README opens with,
-  it wants something like 10 GB. The collectable-garbage diagnosis above is still correct and it
-  turns out not to be exculpatory: the collector does not run in time, a cgroup does not wait, and
-  `exit 137` is the whole of the difference between the two readings.
+  The gzip floor doubled as the feed doubled, so on that path memory was a function of file size
+  and not of batch size — constraint 1, on the format most providers ship. The collectable-garbage
+  diagnosis was correct and turned out not to be exculpatory: the collector does not run in time, a
+  cgroup does not wait, and `exit 137` was the whole difference between the two readings.
+
+  **The last column is the fix, and finding it cost one experiment rather than the rewrite it
+  looked like.** Before building anything, both inflaters were run through the identical container
+  test: `node:zlib` finished 1.6 GB in 128 MB with external memory flat at 21.6 MB while
+  `DecompressionStream` needed 512 MB and climbed to 364. So the defect was never gzip, or the
+  pipeline, or the driver — it is that one class. `decompressed()` is now five lines over
+  `createGunzip()`, and 1.6 GB compressed rides in the same 96 MB container as 1.6 GB plain.
+
+  What it cost: `@gristmill/core` had no `node:` import and now has exactly one. The property was
+  buying portability to runtimes nothing here targets; the bug was measured. Worth reporting
+  upstream — inflate output through the web streams wrapper is never accounted to V8 as external
+  pressure, and `node:zlib`'s is.
 - **A failed run still downloaded the rest.** With a sink that throws on the first batch, a plain
   source was cancelled after 0.7% and a gzipped one read 100% — the cancel arrived after the drain
   had already finished it. Not a leaked socket, but the bytes were paid for.
 
-**The fix is a driver, and it is 35 lines.** `decompressed()` feeds the transform one input chunk
-per output chunk demanded, holding one `out.read()` across pulls because a chunk fed in may yield
-no output. `bench:decompress` is the measurement, and it also rules out the obvious alternative:
+**The drain took a driver, and it took two of them.** The first fed `DecompressionStream` one input
+chunk per output chunk demanded — 35 lines, correct, and the thing that exposed the footprint below.
+It survives only in `bench:decompress`, which is where the alternatives were ruled out:
 
 ```
 8 KB chunks                   source read      verdict
@@ -308,13 +320,19 @@ Four things worth recording, because three of them cost a session each:
   that inflates to nothing has to be followed by another, which is the `Promise.race` in
   `feedOne`. That is the whole of what "the size of that job is unmeasured" was hiding.
 - **The read-ahead bound is a constant, not a fraction.** zlib holds ~64 KB of input, so a stalled
-  sink costs ~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped. The test
-  feed had to grow to match: the old 5 KB one fits entirely inside that buffer, so it reads as
-  "drains" under both drivers and proves nothing either way.
-- **Bounded read-ahead did not buy a flat RSS line, and assuming it would was the last mistake in
-  this feature.** The docs said so for a day on the strength of the chunk-count bench, until
-  `bench:memory` was actually re-run. Two properties, two measurements: how much the source is
-  pulled ahead, and how much of what came out is still resident. Only the first was fixed here.
+  sink costs a fixed 140 KB of compressed bytes whether the feed is 672 KB or 11 MB gzipped — zlib
+  plus the two stream adapters, and it was ~82 KB through the hand-rolled driver. The test feed had
+  to grow to match: the old 5 KB one fits entirely inside that buffer, so it reads as "drains"
+  under every driver and proves nothing either way.
+- **Bounded read-ahead did not buy a flat RSS line, and assuming it would was the expensive mistake
+  here.** The docs said so for a day on the strength of the chunk-count bench, until `bench:memory`
+  was re-run and then run under a limit. Two properties, two measurements: how much the source is
+  pulled ahead, and how much of what came out is still resident. The driver only fixed the first.
+- **Price the fix before building it.** The `node:zlib` rewrite was written up as the expensive
+  option and nearly deferred again on that basis. Running both inflaters through the same container
+  test first cost twenty minutes and turned a possible rewrite into five lines — and had it come
+  back the other way, it would have saved the whole build. Every deferral in this feature's history
+  was a guess standing in for a measurement that was cheaper than the guess.
 
 `pipeline.test.ts` pins the fixed behaviour — *"a gzipped source holds the source too, not only a
 plain one"*. Reverted to `pipeThrough` it fails with `first batch cost 165 chunks of 165`.
@@ -328,11 +346,11 @@ described somebody's deployment rather than this library, and the fourth because
 would have added already exists under another name. *Deliberately not doing* has each with its
 reason.
 
-**The feature list is finished, and one defect against it is not.** A gzipped feed's footprint is a
-function of its length, so past about 1 GB it OOM-kills a container that a plain feed of the same
-size finishes in 96 MB. That is hard constraint 1, on the one input format that most affiliate
-providers actually ship. Feature 7 fixed the drain and this is what was underneath it. None of it is
-reachable from a test that reads as fast as it can, or from a bench that never hits a limit.
+**The feature list is finished, and so is the last defect against it.** A gzipped feed's footprint
+was a function of its length, OOM-killing a container that the same feed uncompressed finished in
+96 MB — hard constraint 1, on the format most affiliate providers ship. Feature 7 fixed the drain,
+that is what was underneath it, and `node:zlib` is what closed it. None of it was reachable from a
+test that reads as fast as it can, or from a bench that never hits a limit.
 
 ---
 
@@ -389,16 +407,12 @@ Tiers 1 and 2 are done and tier 3 no longer exists. **The library is feature-com
 claims to do** — which is the honest reading once the service tier is gone rather than pending, and
 a smaller claim than the one this file opened with.
 
-Feature 7 closed the last *feature-shaped* one, and it is worth naming what deferred it for so long:
-the fix was recorded as an unmeasured project on the strength of a single failed attempt. It was 35
-lines. A deferral that carries no measurement is a guess with a date on it — which cuts both ways,
-since the same feature then claimed a flat RSS line for a day before that got measured too.
+Feature 7 closed the last of them, and it is worth naming what deferred it for so long: the fix was
+recorded as an unmeasured project on the strength of a single failed attempt. The drain was 35
+lines, the footprint under it was five, and the whole of what stood between them and this file was
+three benches nobody had run. **A deferral that carries no measurement is a guess with a date on
+it** — which cuts every way, since the same feature then claimed a flat RSS line for a day, and
+nearly deferred its own fix a second time as "the expensive option" without pricing it.
 
-What is left of it is the gzip path's footprint, above, and it is now the only thing on this page
-worth doing ahead of a caller asking — it breaks the claim the README leads with, on the format
-half the providers ship. The measurement is done; the fix is not obvious. Nothing in this repo
-allocates those buffers, so the levers are an inflater built on `node:zlib` where the output buffer
-is ours to reuse — which is the port-with-one-caller argument again, except the caller now exists —
-or an upstream fix that reports inflate output to V8 as external pressure. Price both before
-picking. Nothing else on this page moves before somebody asks — the rest of feature 4 lands with
+Nothing else on this page moves before somebody asks — the rest of feature 4 lands with
 whichever caller wants a poller, and the ranges nothing calls stay uncalled until something does.

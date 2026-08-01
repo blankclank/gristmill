@@ -171,12 +171,12 @@ if (childFormat && childUrl) {
       );
     }
     console.log(
-      "\nFlat across the sweep, not the absolute number, is the result. The plain column is.\n" +
-        "The gzip one rises with the feed rather than levelling off, and the external column\n" +
-        "says why: inflate buffers are off-heap, so they are collectable but exert little GC\n" +
-        "pressure. Unconstrained, as here — under a memory limit the collector has a reason to\n" +
-        "run, which is untested. See ROADMAP feature 7. No test in the suite covers any of this:\n" +
-        "one that reads as fast as it can never builds a read-ahead queue in the first place.",
+      "\nFlat across the sweep, not the absolute number, is the result. Both columns are, and the\n" +
+        "gzip one only became flat with `node:zlib`: through DecompressionStream its external rose\n" +
+        "to 200 MB at 800 MB of feed and OOM-killed a container a plain feed finished in 96. This\n" +
+        "bench cannot show that half — nothing here imposes a limit — so ROADMAP feature 7 keeps\n" +
+        "the docker sweep. No test in the suite covers any of it either: one that reads as fast as\n" +
+        "it can never builds a read-ahead queue in the first place.",
     );
   }
 

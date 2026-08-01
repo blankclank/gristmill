@@ -10,8 +10,10 @@ normalised store. It imports the feed; it is not the worker. *Where the library 
 line and says why it moved.
 
 **Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step.
-Every source and I/O call sits behind a port: `@gristmill/core` ships no `node:` import at all —
-only its colocated tests have one.
+Every source and I/O call sits behind a port, and `@gristmill/core` shipped no `node:` import at
+all until one measurement bought the exception: `node:zlib`, in `decompress.ts`, because the web
+`DecompressionStream` costs 4x the memory ceiling on a gzipped feed. Feature 7 in
+[ROADMAP](docs/ROADMAP.md) is the sweep that settled it.
 
 Layout and commands are in [README.md](README.md). This file is why, what was measured, and what
 is next. Where a measurement contradicted a recommendation, both are kept — the reversals are the
@@ -22,12 +24,11 @@ useful part.
 ## Hard constraints
 
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
-   batch size, not file size. Everything else follows from this — and it holds for every source
-   and format measured **except a gzipped one**, whose footprint scales with the feed and whose
-   container floor doubles when the feed does. Measured, not suspected: see
-   [ROADMAP feature 7](docs/ROADMAP.md).
+   batch size, not file size. Everything else follows from this, gzipped feeds included — which
+   cost this package its only `node:` import to keep true. See [ROADMAP feature 7](docs/ROADMAP.md).
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
-   something buffers — or, on the gzip path, something allocates faster than it is collected.
+   something buffers — or allocates faster than it is collected, which looks identical until a
+   memory limit tells them apart.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
 4. **Source- and sink-swappable.** A feed may live on disk or behind HTTP — object storage
@@ -475,20 +476,24 @@ writer.ready-gated feed            959/959      drains the whole source
 ```
 
 The denominators differ because the feeds do — the same rows are 6527 chunks on the wire and 959
-gzipped. The bound is a constant, not a fraction: zlib holds ~64 KB of input, so the read-ahead is
-~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped.
+gzipped. The bound is a constant, not a fraction: a stalled sink costs a fixed 140 KB of compressed
+bytes whether the feed is 672 KB or 11 MB gzipped.
 
-**What that did not fix is worth stating, because the two look alike from the outside.** Peak RSS on
-the gzip path still rises with feed length, and `bench:memory` out to 800 MB says it rises
-*linearly* — ~0.22 MB per MB of feed, which both peak RSS and peak external fit independently. It
-is not a read queue: the JS heap is flat at 13–15 MB and every megabyte of the growth is off-heap
-inflate buffers the consumer has already dropped, which a forced collection reclaims. V8 does not
-hurry to collect them because external memory barely registers as pressure. Bounded read-ahead and
-bounded RSS are separate properties, and this pipeline has the first outright and the second not at
-all on this path: under a container limit with swap off, a plain 1600 MB feed finishes in 96 MB and
-a gzipped one needs 512, having OOM-killed at 384. The floor doubles when the feed does. Collectable
-garbage is still garbage when a cgroup reaches the limit first. [ROADMAP feature 7](docs/ROADMAP.md)
-has what it used to cost.
+**What that did not fix is the more useful half of this story, because the two look alike from the
+outside.** Bounded read-ahead and bounded RSS are separate properties, and the driver only bought
+the first. Peak RSS on the gzip path went on rising with feed length — linearly, ~0.22 MB per MB,
+which peak RSS and peak external fit independently — and none of it was a read queue: the JS heap
+stayed flat at 13–15 MB while every megabyte of the growth was off-heap inflate buffers the consumer
+had already dropped and a forced collection reclaimed. Unconstrained that reads as harmless. Under a
+container limit with swap off it is not: a plain 1600 MB feed finished in 96 MB and a gzipped one
+needed 512, OOM-killed at 384, the floor doubling with the feed. Collectable garbage is still
+garbage when a cgroup reaches the limit first.
+
+**The cause was the inflater, and one experiment said so before anything got built.** Both were run
+through the identical container test: `node:zlib` finished 1.6 GB in 128 MB with external flat at
+21.6 MB, `DecompressionStream` needed 512 MB and climbed to 364. So `decompressed()` is five lines
+over `createGunzip()`, a gzipped feed now rides in the same 96 MB as a plain one, and this package
+has its one `node:` import. [ROADMAP feature 7](docs/ROADMAP.md) has the sweep.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
 `@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
@@ -680,13 +685,12 @@ In rough dependency order. Each is a phase, not a sprint.
 2. ~~**Drive `DecompressionStream` by hand**~~ — done, and it was 35 lines rather than the project
    an earlier deadlocked attempt suggested. A gzipped feed now backpressures like a plain one;
    `bench:decompress` measures it and `pipeline.test.ts` pins it.
-3. **The gzip path's footprint.** What driving the inflater by hand did *not* fix, and the only open
-   defect: linear in feed length at ~0.22 MB per MB, all of it off-heap inflate buffers that a
-   forced collection reclaims and a cgroup does not wait for. It OOM-kills a container that the
-   same feed uncompressed finishes in 96 MB. Nothing here allocates those buffers, so the fix is
-   either an inflater over `node:zlib` with an output buffer this repo owns, or upstream reporting
-   inflate output to V8 as external pressure. This is the one open item with a caller: constraint 1
-   is what the README sells, and `.gz` is what providers ship.
+3. ~~**The gzip path's footprint**~~ — done, and it was `node:zlib` rather than the rewrite it was
+   written up as. What driving the inflater by hand did *not* fix: linear in feed length at ~0.22 MB
+   per MB, OOM-killing a container the same feed uncompressed finished in 96 MB. Pricing the two
+   inflaters against each other cost twenty minutes and turned it into five lines. Worth reporting
+   upstream: inflate output through the web streams wrapper is never accounted to V8 as external
+   pressure, and `node:zlib`'s is.
 4. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
    it was built anyway.
 5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
@@ -697,9 +701,8 @@ In rough dependency order. Each is a phase, not a sprint.
    the caller can replace it wholesale; validation is 5% of a run against the sink's 85%, so there
    is nothing for a worker to win. See "One port, four callbacks".
 
-Which leaves items 1 and 3, and 3 is not a polish item. The feature list is closed and the drain is
-closed; what the drain was hiding is a footprint that scales with the feed on the one path where
-this document's first constraint is load-bearing. That is the honest state of the design.
+Which leaves item 1, and it changes no code and no ranking held only by a hair. That is the honest
+state of the design: the feature list is closed, and so is the defect the drain was hiding.
 
 ---
 

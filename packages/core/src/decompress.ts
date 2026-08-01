@@ -1,4 +1,5 @@
-// Compression is transport, not syntax, so it lives here and not in @gristmill/parsers.
+import { Readable } from "node:stream";
+import { createGunzip, createInflate, createInflateRaw } from "node:zlib";
 
 export type Decompress = "gzip" | "deflate" | "deflate-raw";
 
@@ -38,46 +39,11 @@ export async function decompressed(
   return gzipped ? inflated(rest, "gzip") : rest;
 }
 
-const NOTHING = Symbol("no output yet");
-
-// One chunk in per chunk demanded out. `pipeThrough` drains the source instead, and
-// `writer.ready` cannot gate it — it is always resolved. `bench:decompress` measures both.
+/** `pipe` carries the source's backpressure, and zlib's buffers are collectable. */
 function inflated(s: ReadableStream<Uint8Array>, how: Decompress): ReadableStream<Uint8Array> {
-  const ds = new DecompressionStream(how);
-  const writer = ds.writable.getWriter();
-  const out = ds.readable.getReader();
-  const inp = s.getReader();
-  let ended = false;
-  let pending: ReturnType<typeof out.read> | null = null;
-
-  const feedOne = async () => {
-    try {
-      const { done, value } = await inp.read();
-      if (!done) await writer.write(value);
-      else if (!ended) {
-        ended = true;
-        await writer.close();
-      }
-    } catch (cause) {
-      // Abort, not rethrow: the read below waits on output that a dead source will never produce.
-      ended = true;
-      await writer.abort(cause).catch(() => {});
-    }
-    return NOTHING;
-  };
-
-  return new ReadableStream<Uint8Array>({
-    async pull(c) {
-      // Held across pulls: a chunk fed in may yield no output, and the read still stands.
-      pending ??= out.read();
-      while (!ended) {
-        if ((await Promise.race([pending, feedOne()])) !== NOTHING) break;
-      }
-      const r = await pending;
-      pending = null;
-      if (r.done) return c.close();
-      c.enqueue(r.value);
-    },
-    cancel: (reason) => void Promise.all([inp.cancel(reason), out.cancel(reason)]),
-  });
+  const z =
+    how === "gzip" ? createGunzip() : how === "deflate" ? createInflate() : createInflateRaw();
+  return Readable.toWeb(
+    Readable.fromWeb(s as Parameters<typeof Readable.fromWeb>[0]).pipe(z),
+  ) as ReadableStream<Uint8Array>;
 }
