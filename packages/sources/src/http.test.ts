@@ -122,6 +122,33 @@ test("open: a feed that dies mid-body fails the read instead of ending short", a
   await assert.rejects(drain(await src.open(ref)));
 });
 
+test("headers ride on both verbs, and the per-call ones win", async () => {
+  const seen: Record<string, Headers> = {};
+  const echo = await serve((req) => {
+    seen[req.method] = req.headers;
+    const range = req.headers.get("range");
+    return new Response("x".repeat(10), {
+      status: range ? 206 : 200,
+      headers: range ? { "content-range": "bytes 5-14/15" } : {},
+    });
+  });
+  try {
+    const authed = httpSource({
+      headers: { authorization: "Bearer t", "user-agent": "gristmill", range: "bytes=999-" },
+    });
+    await authed.stat({ uri: echo.origin });
+    await (await authed.open({ uri: echo.origin }, { start: 5 })).stream.cancel();
+
+    assert.equal(seen.HEAD?.get("authorization"), "Bearer t");
+    assert.equal(seen.GET?.get("authorization"), "Bearer t");
+    assert.equal(seen.GET?.get("user-agent"), "gristmill");
+    // A static range header overriding the caller's would resume at the wrong offset.
+    assert.equal(seen.GET?.get("range"), "bytes=5-");
+  } finally {
+    await echo.close();
+  }
+});
+
 test("open: a gzipped object arrives compressed, a gzipped encoding does not", async () => {
   // The distinction `decompress` exists for. undici undoes content-encoding
   // before the adapter sees a byte, so only the object reaches core as gzip —

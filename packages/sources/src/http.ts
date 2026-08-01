@@ -28,6 +28,11 @@ function statOf(res: Response): SourceStat {
   };
 }
 
+export type HttpSourceOptions = {
+  /** Sent on both verbs. A range or etag passed to `open` overrides one here. */
+  headers?: Record<string, string>;
+};
+
 /**
  * SourceReader over plain HTTP. `open()` with a range throws RangeUnsupported
  * rather than silently returning the whole body from offset zero — that silent
@@ -36,26 +41,28 @@ function statOf(res: Response): SourceStat {
  * Nothing here bounds memory: undici's receive queue does, which is why the
  * node:http adapter that paused its socket was deleted. DESIGN.md.
  *
- * ponytail: no auth. Add a headers option when a feed actually needs one.
  * ponytail: `stat()` assumes HEAD works. Servers answering 405 need a ranged-GET
  * probe instead; add it with a test when one turns up. `run()` never reaches
  * this path — it takes the stat off its own GET.
+ * ponytail: 429/503 come back as a bare Error, and 304 is unreachable because
+ * nothing sends if-none-match. Both are shaped for a poller/retry loop that
+ * does not exist yet; classify them when one does, not before.
  * ponytail: `fetch` always decodes `content-encoding`. A feed needing its wire
  * bytes wants the deleted node:http adapter back.
  */
-export function httpSource(): SourceReader {
+export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
   return {
     async stat(ref: SourceRef): Promise<SourceStat> {
-      const res = await fetch(ref.uri, { method: "HEAD" });
+      const res = await fetch(ref.uri, { method: "HEAD", headers: opts.headers });
       if (!res.ok) throw new Error(`HEAD ${ref.uri} -> ${res.status}`);
       return statOf(res);
     },
 
     async open(ref, range): Promise<SourceOpen> {
-      const headers: Record<string, string> = {};
-      if (range) headers["range"] = `bytes=${range.start}-${range.end ?? ""}`;
+      const headers = new Headers(opts.headers);
+      if (range) headers.set("range", `bytes=${range.start}-${range.end ?? ""}`);
       // Pin the object version so a resume can't splice two different files.
-      if (ref.etag) headers["if-match"] = ref.etag;
+      if (ref.etag) headers.set("if-match", ref.etag);
 
       const res = await fetch(ref.uri, { headers });
 
