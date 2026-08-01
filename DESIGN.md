@@ -298,6 +298,22 @@ Rows come out of `JSON.parse`, so `__proto__` needs no defence here: parsing *de
 rather than assigning it, and the prototype is untouched. Spreading a row downstream is what would
 reach the setter. XML needed a null prototype because it builds nodes by assignment.
 
+**The fixture generator has four tiers of damage, because the parsers have four behaviours.**
+`bad` values parse and fail validation. `messy` rows are legal but hostile and must still read
+*correctly*. `malformed` rows the parser skips and carries on from. `broken` rows it must die on.
+One knob for all of it was the wrong shape: `{"id":"1",}` was labelled the fatal-parse path and is
+in fact the skip path, so a test asking for damage the parser must survive could not avoid drawing
+damage it must not. Two consequences fall straight out of the parsers rather than being chosen.
+`malformed` is refused for `format=xml`, which has no skip path to exercise — everything XML can
+survive is legal, so that whole tier is `messy` there: CDATA, character and entity references,
+comments, processing instructions, self-closing empties, indentation, reordered children, none of
+which the fixture feed emitted before. And `broken` is not fatal for CSV, because `csvRows` never
+throws; there the contract is lost rows and reported skips.
+
+Each tier draws from a menu keyed on the row index, so no two damaged rows are alike and a byte
+range still reproduces. That is also why the tiers cannot be asserted with literals any more:
+`bad` prices are checked by the property that no digit survives, not by equalling `"n/a"`.
+
 ### JSONL: already cut into pieces, and nothing left to win
 
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { feed, type FeedOptions } from "./stream.ts";
+import { checkTiers, feed, type FeedOptions } from "./stream.ts";
 import { serve } from "./serve.ts";
 import { serializer, isFormat, FORMATS } from "./formats.ts";
 import { defaultSchema, isName, isPreset, parseFields, PRESETS } from "./schema.ts";
@@ -30,11 +30,21 @@ GET /                       this help
                               known total). Without it: chunked, and no ranges.
   from=0                      first row index
   seed=1                      deterministic content seed
-  bad=0.01                    fraction of rows that fail validation but keep the
-                              document parseable (missing/garbage fields)
-  broken=0.001                fraction of structurally corrupt rows — unclosed tags,
-                              unterminated quotes. Poisons the rest of the document
-                              by design; use it to test the fatal-parse path only.
+  four tiers of damage, each a fraction of rows and each testing one thing:
+
+  bad=0.01                    the row parses, the values are junk. One of a menu
+                              per field kind, so no two bad rows read alike
+  messy=0.05                  legal but hostile encoding — CDATA, entity and
+                              character references, comments, processing
+                              instructions, over-quoted CSV, CRLF, \\u escapes,
+                              reordered keys. The row must still read CORRECTLY
+  malformed=0.01              the element is damaged, the document is not: the
+                              parser is meant to skip it and carry on. Not
+                              available for format=xml, which has no skip path
+  broken=0.001                unrecoverable — unclosed tags, unterminated quotes,
+                              nesting that never closes. Poisons the rest of the
+                              document by design; a run must not report success.
+                              CSV cannot throw, so there it means lost rows
   bps=1000000                 throttle to N bytes/sec
   chunk=65536                 bytes per network write
   ttfb=500                    ms before the first byte
@@ -94,6 +104,8 @@ function options(q: URLSearchParams): FeedOptions {
     from: num(q.get("from")),
     seed: num(q.get("seed")),
     bad: num(q.get("bad")),
+    messy: num(q.get("messy")),
+    malformed: num(q.get("malformed")),
     broken: num(q.get("broken")),
     bps: num(q.get("bps")),
     chunk: num(q.get("chunk")),
@@ -116,6 +128,7 @@ export function handle(req: Request): Response {
   try {
     opts = options(q);
     s = serializer(opts.format ?? "csv", opts.schema ?? defaultSchema(), opts.delimiter);
+    checkTiers(s, opts.format ?? "csv", opts);
   } catch (e) {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }

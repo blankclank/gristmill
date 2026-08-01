@@ -1,6 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { coerceDate, coerceInt, coerceMoney } from "@gristmill/coerce";
 import { feed } from "./stream.ts";
 import { feedText } from "./testing.ts";
 import { handle } from "./server.ts";
@@ -46,11 +47,12 @@ test("bytes target and chunk size", async () => {
 test("bad rows fail validation but keep the document parseable", async () => {
   const jsonl = (await feedText({ rows: 500, bad: 0.2, format: "jsonl" })).trimEnd().split("\n");
   const parsed = jsonl.map((l) => JSON.parse(l)); // every line still valid JSON
-  const invalid = parsed.filter((p) => p.price === "n/a").length;
-  assert.ok(invalid > 50, `${invalid} invalid rows`);
-  assert.equal(parsed.filter((p) => p.stock === "TWO").length, invalid);
-  assert.equal(parsed.filter((p) => p.updatedAt === "not-a-date").length, invalid);
-  assert.ok(invalid < 450, `${invalid} invalid rows`);
+  const invalid = parsed.filter((p) => coerceMoney(p.price, { currency: p.currency }) === null);
+  assert.ok(invalid.length > 50, `${invalid.length} invalid rows`);
+  assert.ok(invalid.length < 450, `${invalid.length} invalid rows`);
+  // A row goes bad whole, never one field of it.
+  assert.equal(parsed.filter((p) => coerceInt(p.stock) === undefined).length, invalid.length);
+  assert.equal(parsed.filter((p) => coerceDate(p.updatedAt) === undefined).length, invalid.length);
 
   const json = JSON.parse(await feedText({ rows: 500, bad: 0.2, format: "json" }));
   assert.equal(json.items.length, 500);
@@ -67,13 +69,16 @@ test("bad rows fail validation but keep the document parseable", async () => {
   assert.equal(await feedText({ rows: 500, bad: 0.2, format: "xml" }), xml);
 });
 
-test("broken rows are structurally corrupt", async () => {
-  const xml = await feedText({ rows: 500, broken: 0.02, format: "xml" });
-  const opens = xml.match(/<item>/g)!.length;
-  assert.ok(xml.match(/<\/item>/g)!.length < opens);
+// Whether a corruption is fatal is a claim about a parser, asserted there.
+test("broken rows damage the document", async () => {
+  const json = await feedText({ rows: 500, broken: 0.02, format: "json" });
+  assert.throws(() => JSON.parse(json));
 
   const jsonl = (await feedText({ rows: 500, broken: 0.02, format: "jsonl" })).trimEnd().split("\n");
   assert.ok(jsonl.some((l) => { try { JSON.parse(l); return false; } catch { return true; } }));
+
+  const xml = await feedText({ rows: 500, broken: 0.02, format: "xml" });
+  assert.notEqual(xml, await feedText({ rows: 500, format: "xml" }));
 });
 
 test("bad and broken pick different rows", async () => {

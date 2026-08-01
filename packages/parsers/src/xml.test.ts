@@ -195,7 +195,21 @@ test("a token that never ends is dropped rather than buffered forever", async ()
 });
 
 test("malformed XML fails the run rather than truncating it", async () => {
-  await assert.rejects(collect(xmlRows(feed({ rows: 200, format: "xml", broken: 0.02 }))));
+  // One row per feed: the parser dies on the first corruption it meets, so a
+  // long feed only ever proves one of the six in the pool. `from` picks which.
+  for (let from = 0; from <= 14; from++) {
+    await assert.rejects(collect(xmlRows(feed({ rows: 1, from, format: "xml", broken: 1 }))));
+  }
+});
+
+// CDATA, character references, comments, processing instructions, self-closing
+// empties, indentation and reordered children — the only coverage those
+// branches get from a real feed rather than a hand-written literal.
+test("a messy encoding reads the same as a plain one", async () => {
+  const schema = parseFields("id,title,description,price:priceIso,img:additionalImage[2],shipping.country:countryCode");
+  const of = (opts: object) => collect(xmlRows(feed({ rows: 300, format: "xml", schema, ...opts })));
+  sameShape(await of({ messy: 0.6 }), await of({}));
+  sameShape(await of({ messy: 0.6, ns: "g" }), await of({ ns: "g" }));
 });
 
 test("the result is identical whatever the chunk boundaries are", async () => {

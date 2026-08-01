@@ -146,9 +146,8 @@ export function makeRow(schema: Schema, index: number, seed: number, defective =
   for (const f of schema) {
     const def = KINDS[f.kind];
     for (const col of f.columns) {
-      row[col.name] = defective
-        ? def.bad()
-        : def.gen({ ctx, rand: rng(col.salt ^ Math.imul(index, 0x85ebca6b) ^ seed) });
+      const rand = rng(col.salt ^ Math.imul(index, 0x85ebca6b) ^ seed);
+      row[col.name] = (defective ? def.bad : def.gen)({ ctx, rand });
     }
   }
   return row;

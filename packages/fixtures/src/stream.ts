@@ -1,4 +1,5 @@
-import { serializer, type FormatName } from "./formats.ts";
+import { rng } from "./fields.ts";
+import { serializer, type FormatName, type Render, type Serializer } from "./formats.ts";
 import { defaultSchema, makeRow, type Schema } from "./schema.ts";
 
 export type FeedOptions = {
@@ -16,6 +17,10 @@ export type FeedOptions = {
   seed?: number;
   /** Fraction of rows invalid but well-formed, 0..1. Deterministic per index. */
   bad?: number;
+  /** Fraction of rows encoded legally but hostilely — must still read correctly. */
+  messy?: number;
+  /** Fraction of rows the parser must skip and carry on from. Not for XML. */
+  malformed?: number;
   /** Fraction of rows structurally corrupt, 0..1 — poisons the rest of the document. */
   broken?: number;
   bps?: number;
@@ -27,7 +32,7 @@ export type FeedOptions = {
 const enc = new TextEncoder();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// No state, so any range of rows agrees. `salt` keeps bad and broken independent.
+// No state, so any range of rows agrees. `salt` keeps the tiers independent.
 function defective(index: number, ratio: number, salt: number): boolean {
   if (ratio <= 0) return false;
   let h = Math.imul(index ^ salt, 0x85ebca6b);
@@ -35,14 +40,36 @@ function defective(index: number, ratio: number, salt: number): boolean {
   return ((h >>> 0) % 10000) / 10000 < ratio;
 }
 
+/** A tier the format cannot render is an error, not silently clean rows. */
+function need(render: Render | undefined, tier: string, format: FormatName): Render {
+  if (!render) throw new Error(`format=${format} has no ${tier} rows`);
+  return render;
+}
+
+export function checkTiers(s: Serializer, format: FormatName, opts: FeedOptions): void {
+  if (opts.malformed) need(s.malformedRow, "malformed", format);
+  if (opts.messy) need(s.messyRow, "messy", format);
+}
+
+/** Broken beats malformed beats messy: one row carries one kind of damage. */
+function renderer(s: Serializer, format: FormatName, index: number, o: FeedOptions): Render {
+  if (defective(index, o.broken ?? 0, 0x1f83d9ab)) return s.brokenRow;
+  if (defective(index, o.malformed ?? 0, 0x27d4eb2f)) return need(s.malformedRow, "malformed", format);
+  if (defective(index, o.messy ?? 0, 0xc2b2ae35)) return need(s.messyRow, "messy", format);
+  return s.row;
+}
+
 export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
   const {
     format = "csv", delimiter, rows = 1000, bytes, from = 0, seed = 1,
-    bad = 0, broken = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
+    bad = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
     byteStart = 0, byteEnd, schema = defaultSchema(), ns,
   } = opts;
 
   const s = serializer(format, schema, delimiter, ns);
+  // Eagerly, so an unsupported tier fails before a byte rather than mid-body.
+  checkTiers(s, format, opts);
+
   let index = from;
   let emitted = 0;
   let produced = 0; // generated, before windowing
@@ -84,9 +111,9 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
       for (;;) {
         while (pendingBytes < chunk && !done) {
           if (more()) {
-            const isBroken = defective(index, broken, 0x1f83d9ab);
             const row = makeRow(schema, index, seed, defective(index, bad, 0x9e3779b9));
-            push((isBroken ? s.brokenRow : s.row)(row, emitted));
+            const rand = rng(Math.imul(index, 0x27d4eb2d) ^ seed);
+            push(renderer(s, format, index, opts)(row, emitted, rand));
             index++;
             emitted++;
           } else {

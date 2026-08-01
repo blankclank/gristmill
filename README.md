@@ -52,13 +52,21 @@ pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahea
 ## Fixture server
 
 Generates feeds on demand instead of checking multi-gigabyte files into git, and can misbehave
-on request — throttle, stall, truncate mid-stream, or emit rows that fail validation.
+on request — throttle, stall, truncate mid-stream, or damage the feed itself.
+
+Damage comes in four tiers, each a fraction of rows and each testing one thing. `bad` values parse
+and fail validation. `messy` rows are legal but hostile — CDATA, character references, comments,
+over-quoted CSV, CRLF, `\uXXXX` — and must still read *correctly*. `malformed` rows the parser is
+meant to skip and carry on from. `broken` rows it must die on. Every tier draws from a menu, so no
+two damaged rows are alike, and the draw is a function of the row index like everything else.
 
 ```sh
 pnpm fixtures                          # http://localhost:8787, HOST=0.0.0.0 to expose it
 curl localhost:8787/                   # full param reference
 curl 'localhost:8787/feed?rows=1000000&format=xml&bps=2000000&bad=0.001'
 curl 'localhost:8787/feed?rows=5&format=xml&ns=g&fields=id,shipping.price:priceIso,img:additionalImage[3]'
+curl 'localhost:8787/feed?rows=20&format=xml&messy=1'        # CDATA, entities, comments
+curl 'localhost:8787/feed?rows=20&format=json&malformed=0.5'  # elements to skip past
 ```
 
 Same params always produce byte-identical output, and a field's value depends only on its own

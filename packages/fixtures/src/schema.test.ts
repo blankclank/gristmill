@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
 import { makeRow, parseFields, PRESETS } from "./schema.ts";
 import { rowCtx } from "./fields.ts";
 import { feedText } from "./testing.ts";
@@ -120,12 +121,24 @@ test("row context is stable regardless of schema", () => {
   assert.equal(makeRow(parseFields("countryCode"), 7, 1).countryCode, rowCtx(7, 1).country);
 });
 
-test("defective rows use each kind's own bad value", () => {
-  const r = makeRow(parseFields("id,price:priceLocale,stock,updatedAt,availability"), 1, 1, true);
-  assert.equal(r.price, "n/a");
-  assert.equal(r.stock, "TWO");
-  assert.equal(r.updatedAt, "not-a-date");
-  assert.equal(r.availability, "maybe");
+// A property rather than a literal, because the value is drawn from a menu.
+test("defective rows draw a varied bad value per kind, none of them readable", () => {
+  const schema = parseFields("id,price:priceLocale,stock,updatedAt,availability");
+  const drawn = { price: new Set<string>(), stock: new Set<string>() };
+
+  for (let i = 0; i < 200; i++) {
+    const r = makeRow(schema, i, 1, true);
+    drawn.price.add(r.price!);
+    drawn.stock.add(r.stock!);
+    assert.equal(coerceMoney(r.price!, { currency: "EUR" }), null, r.price);
+    assert.equal(coerceInt(r.stock!), undefined, r.stock);
+    assert.equal(coerceDate(r.updatedAt!), undefined, r.updatedAt);
+    assert.equal(coerceStock(r.availability!), "unknown", r.availability);
+    assert.equal(r.id, ""); // the one kind with a single bad value
+  }
+
+  assert.ok(drawn.price.size > 3, `only ${drawn.price.size} bad prices drawn`);
+  assert.ok(drawn.stock.size > 3, `only ${drawn.stock.size} bad quantities drawn`);
 });
 
 test("feed renders whatever schema it is given", async () => {

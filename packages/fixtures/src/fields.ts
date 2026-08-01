@@ -51,6 +51,8 @@ const AVAILABILITY_WORDS = [
   "Ikke på lager", "på lager", "auf Lager", "ausverkauft", "dostępny", "en stock",
 ];
 const AVAILABILITY_YES_NO = ["yes", "no", "ja", "nej", "true", "false", "1", "0"];
+/** None of these survive `coerceStock`'s noise strip into a known word. */
+const UNKNOWN_STOCK = ["maybe", "", "???", "ask us", "n/a"];
 const CONDITIONS = ["new", "refurbished", "used"];
 const GENDERS = ["male", "female", "unisex"];
 const AGE_GROUPS = ["newborn", "infant", "toddler", "kids", "adult"];
@@ -76,7 +78,7 @@ export function saltOf(name: string): number {
   return h >>> 0;
 }
 
-const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
+export const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
 
 export function rowCtx(index: number, seed: number): RowCtx {
   const r = rng(Math.imul(seed, 0x9e3779b1) ^ index);
@@ -93,7 +95,7 @@ export function rowCtx(index: number, seed: number): RowCtx {
 }
 
 type Gen = (a: { ctx: RowCtx; rand: () => number }) => string;
-type KindDef = { gen: Gen; bad: () => string };
+type KindDef = { gen: Gen; bad: Gen };
 
 const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
 
@@ -129,15 +131,34 @@ const PRICE = {
 
 const PRICE_VARIANTS: Gen[] = Object.values(PRICE);
 
+const oneOf =
+  (xs: readonly string[]): Gen =>
+  ({ rand }) =>
+    pick(rand, xs);
+
+/**
+ * A defective value must coerce to nothing, which is what constrains these
+ * menus: no digit in a price, no ISO shape in a date, nothing `coerceInt`
+ * reads in a quantity. `text` keeps one value because only the empty string
+ * fails a length check — "N/A" would make a bad row look valid.
+ */
 const text = (gen: Gen): KindDef => ({ gen, bad: () => "" });
-const num = (gen: Gen): KindDef => ({ gen, bad: () => "TWO" });
-const price = (gen: Gen): KindDef => ({ gen, bad: () => "n/a" });
+const num = (gen: Gen): KindDef => ({ gen, bad: oneOf(["TWO", "", "12,5,6", "1e999", "--3", "3px", "1.5"]) });
+const price = (gen: Gen): KindDef => ({ gen, bad: oneOf(["n/a", "", "free", "-", "$", "POA", "on request"]) });
+const url = (gen: Gen): KindDef => ({ gen, bad: oneOf(["not a url", "://broken", "http://", "/relative/only", ""]) });
+const date = (gen: Gen): KindDef => ({ gen, bad: oneOf(["not-a-date", "", "0000-00-00", "31/02/2025", "2025-13-45", "soon"]) });
 
 export const KINDS = {
   id: text(({ ctx }) => `p-${ctx.index}`),
   sku: text(({ ctx }) => `${ctx.brand.slice(0, 3).toUpperCase()}-${String(ctx.index).padStart(9, "0")}`),
-  ean: { gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index), bad: () => "not-an-ean" },
-  gtin: { gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index), bad: () => "123" },
+  ean: {
+    gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index),
+    bad: oneOf(["not-an-ean", "", "4000000000000X", "40000000000"]),
+  },
+  gtin: {
+    gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index),
+    bad: oneOf(["123", "", "not-a-gtin", "4000000000000X"]),
+  },
   mpn: text(({ ctx }) => `MPN${ctx.brand.slice(0, 2).toUpperCase()}${ctx.index}`),
   itemGroupId: text(({ ctx }) => `grp-${Math.floor(ctx.index / 4)}`),
 
@@ -149,14 +170,14 @@ export const KINDS = {
   color: text(({ rand }) => pick(rand, COLORS)),
   size: text(({ rand }) => pick(rand, SIZES)),
 
-  link: { gen: ({ ctx }) => `https://example.test/p/${ctx.index}`, bad: () => "not a url" },
-  imageLink: { gen: ({ ctx }) => `https://cdn.example.test/i/${ctx.index}.jpg`, bad: () => "://broken" },
-  additionalImage: { gen: ({ ctx, rand }) => `https://cdn.example.test/i/${ctx.index}-${Math.floor(rand() * 9)}.jpg`, bad: () => "://broken" },
+  link: url(({ ctx }) => `https://example.test/p/${ctx.index}`),
+  imageLink: url(({ ctx }) => `https://cdn.example.test/i/${ctx.index}.jpg`),
+  additionalImage: url(({ ctx, rand }) => `https://cdn.example.test/i/${ctx.index}-${Math.floor(rand() * 9)}.jpg`),
 
   countryCode: text(({ ctx }) => ctx.country),
   countryCode3: text(({ ctx }) => ctx.country3),
   countryName: text(({ ctx }) => ctx.countryName),
-  currency: { gen: ({ ctx }) => ctx.currency, bad: () => "ZZZ" },
+  currency: { gen: ({ ctx }) => ctx.currency, bad: oneOf(["ZZZ", "", "EURO", "zl", "$"]) },
   locale: text(({ ctx }) => ctx.locale),
   language: text(({ ctx }) => ctx.language),
 
@@ -171,8 +192,8 @@ export const KINDS = {
   /** A different format every row. The torture case for coerce.ts. */
   priceMessy: price((a) => PRICE_VARIANTS[Math.floor(a.rand() * PRICE_VARIANTS.length)]!(a)),
 
-  availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: () => "maybe" },
-  availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: () => "maybe" },
+  availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: oneOf(UNKNOWN_STOCK) },
+  availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: oneOf(UNKNOWN_STOCK) },
   /** A different spelling, language and casing every row, plus bare quantities. */
   availabilityMessy: {
     gen: ({ rand }) => {
@@ -181,27 +202,30 @@ export const KINDS = {
       const qty = String(Math.floor(rand() * 5000));
       return r < 0.1 ? qty : qty.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
     },
-    bad: () => "maybe",
+    bad: oneOf(UNKNOWN_STOCK),
   },
-  condition: { gen: ({ rand }) => pick(rand, CONDITIONS), bad: () => "mint" },
-  gender: { gen: ({ rand }) => pick(rand, GENDERS), bad: () => "yes" },
-  ageGroup: { gen: ({ rand }) => pick(rand, AGE_GROUPS), bad: () => "old" },
+  condition: { gen: ({ rand }) => pick(rand, CONDITIONS), bad: oneOf(["mint", "", "brand-new-ish", "???"]) },
+  gender: { gen: ({ rand }) => pick(rand, GENDERS), bad: oneOf(["yes", "", "n/a", "???"]) },
+  ageGroup: { gen: ({ rand }) => pick(rand, AGE_GROUPS), bad: oneOf(["old", "", "grown-up", "???"]) },
 
   stock: num(({ rand }) => String(Math.floor(rand() * 5000))),
   weightKg: num(({ ctx, rand }) => (Math.floor(rand() * 5000) / 100).toFixed(2).replace(".", ctx.decimalSep)),
   vatRate: num(({ ctx }) => ctx.vatRate.toFixed(2)),
 
   // Fixed epoch base, never Date.now(): output must stay reproducible.
-  updatedAt: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 1000).toISOString(), bad: () => "not-a-date" },
-  updatedAtEpoch: { gen: ({ ctx }) => String(1_750_000_000 + ctx.index), bad: () => "yesterday" },
-  availabilityDate: { gen: ({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 86_400_000).toISOString(), bad: () => "soon" },
+  updatedAt: date(({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 1000).toISOString()),
+  updatedAtEpoch: {
+    gen: ({ ctx }) => String(1_750_000_000 + ctx.index),
+    bad: oneOf(["yesterday", "", "0", "17500000000000000"]),
+  },
+  availabilityDate: date(({ ctx }) => new Date(1_750_000_000_000 + ctx.index * 86_400_000).toISOString()),
   /** Merchant Center window: "2025-06-15T15:06+0100 / ...", no seconds. */
   availabilityDateRange: {
     gen: ({ ctx }) => {
       const at = (d: number) => `${new Date(1_750_000_000_000 + d).toISOString().slice(0, 16)}+0100`;
       return `${at(ctx.index * 86_400_000)} / ${at((ctx.index + 7) * 86_400_000)}`;
     },
-    bad: () => "soon / later",
+    bad: oneOf(["soon / later", "", "always", "0000-00-00 / 0000-00-00"]),
   },
 } satisfies Record<string, KindDef>;
 

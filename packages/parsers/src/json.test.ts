@@ -59,13 +59,31 @@ test("escaped braces, brackets, quotes and backslashes stay inside their string"
 test("an unparseable element is reported and the rest of the catalogue survives", async () => {
   let skipped = 0;
   const rows = await collect(
-    jsonRows(feed({ rows: 500, format: "json", broken: 0.02 }), {
+    jsonRows(feed({ rows: 500, format: "json", malformed: 0.05 }), {
       ...items,
       onSkip: () => skipped++,
     }),
   );
-  assert.ok(skipped > 0, "a broken feed skipped nothing");
+  assert.ok(skipped > 0, "a malformed feed skipped nothing");
   assert.equal(rows.length + skipped, 500);
+});
+
+// The other half of the rule: nesting that never closes has nothing to resync to.
+test("a structurally broken element fails the run instead of skipping", async () => {
+  await assert.rejects(
+    () => collect(jsonRows(feed({ rows: 500, format: "json", broken: 0.02 }), items)),
+    /unexpected end of input|no element boundary/,
+  );
+});
+
+// Whitespace inside a pretty-printed element must not look like a boundary.
+test("a messy encoding reads the same as a plain one", async () => {
+  let skipped = 0;
+  const opts = { ...items, onSkip: () => skipped++ };
+  const messy = await collect(jsonRows(feed({ rows: 500, format: "json", messy: 0.5 }), opts));
+  const plain = await collect(jsonRows(feed({ rows: 500, format: "json" }), opts));
+  assert.equal(skipped, 0);
+  assert.deepEqual(messy, plain);
 });
 
 test("a scalar, a null and a nested array are not rows", async () => {

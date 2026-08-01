@@ -22,7 +22,25 @@ test("invalid rows arrive intact for validation to reject", async () => {
   const rows = await collect(csvRows(feed({ rows: 500, bad: 0.2 }), { onSkip: () => skipped++ }));
   assert.equal(skipped, 0);
   assert.equal(rows.length, 500);
-  assert.ok(rows.filter((r) => r.price === "n/a").length > 50);
+  // A bad price is one of a menu, so the property is that it has no digits.
+  assert.ok(rows.filter((r) => !/\d/.test(r.price!)).length > 50);
+});
+
+test("a messy encoding reads the same as a plain one", async () => {
+  let skipped = 0;
+  const opts = { onSkip: () => skipped++ };
+  const messy = await collect(csvRows(feed({ rows: 500, messy: 0.5 }), opts));
+  const plain = await collect(csvRows(feed({ rows: 500 }), opts));
+  assert.equal(skipped, 0);
+  assert.deepEqual(messy, plain);
+});
+
+test("a malformed row is absorbed, and the feed still ends", async () => {
+  const rows = await collect(csvRows(feed({ rows: 500, malformed: 0.2 })));
+  // A lone CR splits one row into two, so the count can only grow — and the
+  // last row is not reliably p-499 for the same reason.
+  assert.ok(rows.length >= 500, `${rows.length} rows`);
+  assert.ok(rows.some((r) => r.id === "p-499"), "the feed stopped short");
 });
 
 test("structurally broken input does not silently truncate", async () => {
