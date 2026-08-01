@@ -259,7 +259,8 @@ and `chunkBytes` is lax in exactly the same way.
 
 ## Tier 3 — become a service (weeks, and only on demand)
 
-Nothing here is needed to import a feed. Build when a consumer exists, not before.
+Nothing here is needed to import a feed. Build when a consumer exists, not before. The port
+types this tier implements live in DESIGN.md, not in code — each lands with its first adapter.
 
 ### 7. `EventPublisher` wired into `run()`
 

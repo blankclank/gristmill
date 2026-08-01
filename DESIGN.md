@@ -41,7 +41,7 @@ The critical split. **How a job arrives** and **where the bytes live** are indep
 and conflating them is what makes ingest services impossible to re-platform.
 
 ```ts
-// core/ports.ts
+// Only SourceReader is in core/ports.ts; the rest are design until an adapter exists.
 
 // 1. How work arrives. Push (queue/Kafka/webhook) or pull (cron poll).
 interface JobIngress {
