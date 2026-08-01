@@ -1,6 +1,5 @@
-// Subject under test: this generator, not coerceStock. Same property as
-// prices.test.ts — a spelling added to AVAILABILITY_WORDS in a language nobody
-// wired up fails here, not in review.
+// Subject under test: this generator, not coerceStock. A spelling added to
+// AVAILABILITY_WORDS that coerceStock cannot read fails here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

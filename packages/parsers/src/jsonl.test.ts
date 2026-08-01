@@ -22,8 +22,7 @@ test("parses a line per row, nesting and repeated fields intact", async () => {
 });
 
 test("a raw newline cannot occur in a string, and an escaped one does not split a row", async () => {
-  // The assumption `split("\n")` rests on: RFC 8259 forbids unescaped control
-  // characters inside strings, so `JSON.stringify` has no way to emit one.
+  // RFC 8259 forbids unescaped control characters inside strings.
   assert.throws(() => JSON.parse('{"title":"two\nlines"}'), SyntaxError);
   assert.equal(JSON.stringify({ title: "two\nlines" }), '{"title":"two\\nlines"}');
 
@@ -65,9 +64,7 @@ test("a scalar, a null and an array line are not rows", async () => {
 });
 
 test("a truncated download skips its last line, and cannot be told from a short feed", async () => {
-  // The one place the format has no answer: `{"id":"b"` is a cut mid-line and
-  // reports itself, but cutting one byte later — on the newline — is a valid
-  // document. Neither fails the run; DESIGN.md has why.
+  // A cut mid-line reports itself; a cut on the newline is a valid document. Neither fails the run.
   let skipped: string[] = [];
   assert.deepEqual(await parse('{"id":"a"}\n{"id":"b"', 4, { onSkip: (r) => skipped.push(r!) }), [
     { id: "a" },

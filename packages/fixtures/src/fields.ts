@@ -1,5 +1,4 @@
-// Every kind is pure over (row context, per-field rng), so a field's value never
-// depends on which other fields were selected.
+// Every kind is pure over (row context, per-field rng).
 
 import { exponentOf, symbolOf } from "@gristmill/coerce";
 
@@ -103,10 +102,7 @@ const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
 const group = (digits: string, sep: string) =>
   sep ? digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep) : digits;
 
-/**
- * Separators are the caller's choice, not the row's: half these kinds exist to
- * emit a shape the locale never would. JPY drops the fractional part entirely.
- */
+/** Separators are the caller's choice, not the row's. JPY drops the fractional part entirely. */
 function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string): string {
   const div = 10 ** ctx.decimals;
   const grouped = group(String(Math.floor(minor / div)), groupSep);
@@ -139,12 +135,7 @@ const oneOf =
   ({ rand }) =>
     pick(rand, xs);
 
-/**
- * A defective value must coerce to nothing, which is what constrains these
- * menus: no digit in a price, no ISO shape in a date, nothing `coerceInt`
- * reads in a quantity. `text` keeps one value because only the empty string
- * fails a length check — "N/A" would make a bad row look valid.
- */
+/** A defective value must coerce to nothing: `text` keeps only "" because "N/A" passes a length check. */
 const text = (gen: Gen): KindDef => ({ gen, bad: () => "" });
 const num = (gen: Gen): KindDef => ({ gen, bad: oneOf(["TWO", "", "12,5,6", "1e999", "--3", "3px", "1.5"]) });
 const price = (gen: Gen): KindDef => ({ gen, bad: oneOf(["n/a", "", "free", "-", "$", "POA", "on request"]) });

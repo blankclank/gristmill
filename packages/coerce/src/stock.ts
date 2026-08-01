@@ -1,8 +1,6 @@
-// "Ikke på lager" -> "out_of_stock". The same column arrives as a word, a
-// yes/no, a boolean or a quantity, in whatever language the merchant sells in.
+// "Ikke på lager" -> "out_of_stock". The column arrives as a word, a yes/no, or a quantity.
 //
-// A union, not a boolean: "preorder" and "backorder" are neither, and a column
-// the feed never sent is "unknown" rather than a no.
+// A union, not a boolean: "preorder" and "backorder" are neither, and an absent column is "unknown".
 
 import { coerceInt } from "./number.ts";
 
@@ -43,16 +41,13 @@ export function coerceStock(input: string | number | boolean | null | undefined)
     return input > 0 ? "in_stock" : "out_of_stock";
   }
 
-  // A quantity column doubles as an availability column in half the affiliate
-  // networks. Read before the noise strip, which removes the grouping and the
-  // sign: "1 234" would otherwise read as the word "1234" and "-3" as 3.
+  // Read before the noise strip, which drops grouping and sign: "1 234" would read as "1234", "-3" as 3.
   const trimmed = input.trim();
   const quantity = coerceInt(trimmed);
   if (quantity !== undefined) return quantity > 0 ? "in_stock" : "out_of_stock";
 
   const key = trimmed.replace(NOISE, "").toLowerCase();
   if (!key) return "unknown";
-  // A Map, not an object: feed values are untrusted keys and `["constructor"]`
-  // on a plain object hands back a function.
+  // A Map, not an object: `["constructor"]` on a plain object hands back a function.
   return WORDS.get(key) ?? "unknown";
 }

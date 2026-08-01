@@ -2,8 +2,7 @@
 //
 //   node packages/bench/src/readahead.ts <url>
 //
-// Run by `bench:memory` as a child. The consumer is rate-limited, not merely
-// bursty: one that keeps up never exposes this, which is why no test covers it.
+// Run by `bench:memory` as a child. The consumer must be rate-limited: one that keeps up shows nothing.
 
 import { httpSource } from "@gristmill/sources";
 

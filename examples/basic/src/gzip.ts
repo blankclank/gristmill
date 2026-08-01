@@ -3,8 +3,8 @@
 //
 //   pnpm example:gzip
 //
-// Nothing here says gzip: `run()` reads the magic bytes. The `decompress` option
-// exists only for deflate, which has no header to recognise.
+// Nothing here says gzip: `run()` reads the magic bytes. `decompress` is for deflate,
+// which has no header to recognise.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";

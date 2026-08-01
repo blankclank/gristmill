@@ -4,8 +4,8 @@
 //   pnpm example:json
 //   LOG_LEVEL=debug pnpm example:json
 //
-// Diff this against xml.ts: the parser differs, and `path` names the key the
-// rows live under. The normalize is the same one — both feeds arrive nested.
+// Diff this against xml.ts: only the parser differs, plus `path` naming the key
+// the rows live under. Both feeds arrive nested, so the normalize is shared.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";

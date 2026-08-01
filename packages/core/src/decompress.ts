@@ -1,5 +1,4 @@
-// Compression is transport, not syntax — which is why this is here and not in
-// @gristmill/parsers, where `encoding` lives.
+// Compression is transport, not syntax, so it lives here and not in @gristmill/parsers.
 
 export type Decompress = "gzip" | "deflate" | "deflate-raw";
 
@@ -11,8 +10,7 @@ export async function decompressed(
   if (how !== undefined) return s.pipeThrough(new DecompressionStream(how));
 
   const reader = s.getReader();
-  // Until two bytes exist: `chunkBytes` may be 1, and a short first chunk must
-  // not read as "not gzipped".
+  // `chunkBytes` may be 1, and a short first chunk must not read as "not gzipped".
   const head: Uint8Array[] = [];
   const peek = new Uint8Array(2);
   let at = 0;

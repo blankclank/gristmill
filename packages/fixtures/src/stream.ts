@@ -111,8 +111,7 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
     },
 
     async pull(controller) {
-      // Loops because a chunk can fall entirely before byteStart: rows are
-      // variable width, so seeking means generating and discarding.
+      // Rows are variable width, so seeking means generating and discarding.
       for (;;) {
         while (pendingBytes < chunk && !done) {
           if (more()) {
@@ -131,8 +130,7 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
         const at = produced;
         produced += out.byteLength;
 
-        // Clip to the requested window. `bytes` is exact: a torn last row is
-        // the price of a known Content-Length.
+        // `bytes` is exact: a torn last row is the price of a known Content-Length.
         const lo = Math.max(0, byteStart - at);
         const hi = Math.min(out.byteLength, stop - at);
         const finished = done || produced >= stop;

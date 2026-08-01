@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 // Which validator for the per-row loop?
 //
-// DESIGN.md picks Standard Schema as the port and leaves the implementation
-// open, because the published numbers (TypeBox+Ajv and ArkType ~20x over
-// interpreted Zod) never reproduced here: these validators get their speed from
-// runtime codegen, and how much that buys depends on the engine.
+// DESIGN.md leaves the implementation open: the published ~20x numbers never
+// reproduced here, since codegen's payoff depends on the engine.
 //
 //   pnpm bench:validators
 
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { Type, type Static } from "@sinclair/typebox";
-// Named, not default: ajv is CJS, and under nodenext its default import is the
-// module namespace rather than the constructor.
+// Named, not default: ajv is CJS, so under nodenext the default import is the namespace.
 import { Ajv } from "ajv";
 import { type } from "arktype";
 import * as z from "zod";

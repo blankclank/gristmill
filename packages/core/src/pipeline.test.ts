@@ -74,7 +74,7 @@ test("every row reaches the sink exactly once, in batches", async () => {
 
   assert.deepEqual(batches, [1000, 1000, 500]);
   assert.equal(report.rows, 2500);
-  assert.equal(new Set(seen).size, 2500); // nothing delivered twice
+  assert.equal(new Set(seen).size, 2500);
   assert.equal(report.bytes, new TextEncoder().encode(rowsText(2500)).byteLength);
 });
 
@@ -108,7 +108,6 @@ test("a body shorter than the source stated fails the run", async () => {
     run({ source: resize(rowsText(10), 9999), ref, parse: lines, logger: noopLogger, sink() {} }),
     TruncatedRead,
   );
-  // A source that won't say has nothing to check against.
   await run({
     source: resize(rowsText(10), undefined),
     ref,
@@ -152,8 +151,6 @@ test("a failing sink surfaces instead of being swallowed", async () => {
   );
 });
 
-// The loop is a `for await`, so the cancel is the iterator's on the way out
-// rather than a `reader.cancel()` in the catch. Same socket either way.
 test("a sink that throws closes the source instead of leaving the socket open", async () => {
   const bytes = new TextEncoder().encode(rowsText(5000));
   const stat = { size: bytes.byteLength, acceptsRanges: true };
@@ -235,7 +232,6 @@ test("the report carries the stat open() returned", async () => {
 
 type Parsed = { n: number };
 
-/** A Standard Schema in 20 lines — the pipeline never learns which validator you picked. */
 const evenNumbers: StandardSchemaV1<unknown, Parsed> = {
   "~standard": {
     version: 1,
@@ -262,7 +258,7 @@ test("schema splits the batch and types what the sink receives", async () => {
     schema: evenNumbers,
     logger: noopLogger,
     sink(batch) {
-      // batch is Parsed[], inferred from the schema — not string[], not unknown[].
+      // batch is Parsed[], inferred from the schema.
       for (const row of batch) kept.push(row);
     },
   });
@@ -325,7 +321,7 @@ test("without a schema, transform in parse — the element type follows", async 
     logger: noopLogger,
     sink: (batch) => void seen.push(...batch),
   });
-  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]); // numbers, not strings
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 test("an async schema is awaited, a sync one is not", async () => {
@@ -354,15 +350,11 @@ test("an async schema is awaited, a sync one is not", async () => {
   assert.equal(report.rows, 20);
 });
 
-/**
- * `validate` as a prototype method — legal per the spec, and it throws if the
- * pipeline detaches it. An arrow property captures `this` and would not catch it.
- */
+/** `validate` as a prototype method: it throws if the pipeline detaches it. */
 class MaxProps {
   readonly version = 1 as const;
   readonly vendor = "test";
-  // A `#` field, not a parameter property: see `erasableSyntaxOnly` in
-  // tsconfig.base.json.
+  // A `#` field, not a parameter property: see `erasableSyntaxOnly` in tsconfig.base.json.
   readonly #max: number;
   constructor(max: number) {
     this.#max = max;
@@ -383,7 +375,7 @@ test("a schema whose validate is a method keeps its receiver", async () => {
     logger: noopLogger,
     sink: () => {},
   });
-  assert.equal(report.issues.rows, 5); // 5..9 rejected, 0..4 kept
+  assert.equal(report.issues.rows, 5);
 });
 
 test("fetch and parse are separated — a slow source shows up as fetch", async () => {
@@ -424,11 +416,7 @@ test("fetch and parse are separated — a slow source shows up as fetch", async 
 });
 
 test("time spent in the flush is not charged to fetch", async () => {
-  // A read stays in flight while normalize and validate run. Billing it end to
-  // end put the flush in `fetch`, and parse, being the remainder, paid for the
-  // same error twice: 200ms of parsing reported as 81ms.
-  //
-  // Asynchronous but never slow, like a buffered HTTP body — a source that
+  // Asynchronous but never slow, like a buffered HTTP body: a source that
   // enqueues synchronously has no read outstanding during the flush.
   const bytes = new TextEncoder().encode(rowsText(4000));
   const ready: SourceReader = {
@@ -441,8 +429,7 @@ test("time spent in the flush is not charged to fetch", async () => {
         stat: { size: bytes.byteLength, acceptsRanges: false },
         stream: new ReadableStream<Uint8Array>({
           async pull(c) {
-            // A zero timer, not Promise.resolve(): a microtask resolves at the
-            // next await and is never in flight during the flush.
+            // A zero timer, not Promise.resolve(): a microtask is never in flight during the flush.
             await sleep(0);
             if (at >= bytes.byteLength) return c.close();
             c.enqueue(bytes.subarray(at, (at += 4096)));
@@ -457,7 +444,7 @@ test("time spent in the flush is not charged to fetch", async () => {
     ref,
     parse: lines,
     batchSize: 1000,
-    // 20ms per batch, four batches. The source is memory, so nothing waits.
+    // 20ms per batch, four batches.
     normalize: (row) => {
       burn(0.02);
       return row;
@@ -473,8 +460,7 @@ test("time spent in the flush is not charged to fetch", async () => {
     report.phases.normalize!.ms > 50,
     `normalize was ${report.phases.normalize!.ms}ms`,
   );
-  // Relative rather than a millisecond bound: fetch is ~10 zero timers, and those
-  // take milliseconds each once the rest of the suite has the other cores.
+  // Relative rather than a millisecond bound: a zero timer takes milliseconds under load.
   assert.ok(
     report.phases.fetch!.ms < report.phases.normalize!.ms / 2,
     `fetch ${report.phases.fetch!.ms}ms against normalize ${report.phases.normalize!.ms}ms`,
@@ -487,7 +473,7 @@ test("time-to-first-row is the first row, not the first batch", async () => {
     ref,
     parse: lines,
     batchSize: 1000,
-    // 100ms per batch. Rows reach the loop long before any of it runs.
+    // 100ms per batch.
     normalize: (row) => {
       burn(0.1);
       return row;
@@ -535,8 +521,7 @@ test("chunkBytes caps what parse is handed, whatever the source answers with", a
 });
 
 test("a chunkBytes that cannot make progress is refused, not hung", async () => {
-  // end = min(carryAt + 0, len) === carryAt, so pull enqueues an empty view
-  // forever and the run has no way to fail on its own.
+  // Without the guard, pull enqueues an empty view forever and the run cannot fail on its own.
   for (const chunkBytes of [0, -1, NaN]) {
     await assert.rejects(
       run({
@@ -819,8 +804,7 @@ test("aborting a stalled feed rejects instead of hanging on the read", async () 
 });
 
 test("an abort landing inside open() still interrupts the read", async () => {
-  // `addEventListener` on an already aborted signal never fires, so this abort
-  // is only seen if `run` checks after registering.
+  // `addEventListener` on an already aborted signal never fires: only a post-registration check sees this.
   const stat = { acceptsRanges: false };
   const source: SourceReader = {
     async stat() {

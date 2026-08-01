@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// Does a parser's footprint depend on feed length? It must not — the check that
-// fails if the project's central claim stops being true.
+// Does a parser's footprint depend on feed length? It must not.
 //
 //   pnpm bench:memory     # needs --expose-gc, which the script passes
 //
-// Read both speed columns together: peak RSS is committed pages, so a parser
-// churning garbage climbs with feed length while the heap stays flat, and
-// throttling hides it. Fresh child per size, since peak RSS never comes down.
+// Peak RSS is committed pages, so a garbage-churning parser climbs with feed
+// length while the heap stays flat. Fresh child per size: peak RSS never comes down.
 
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -81,8 +79,7 @@ async function measure(format: Format, url: string) {
   }
   const ms = (performance.now() - t);
 
-  // Every row has been read and dropped, so what survives a full collection is
-  // still referenced by the parser.
+  // Every row has been dropped, so what survives a collection is still held by the parser.
   if (typeof globalThis.gc !== "function") {
     throw new Error("run with --expose-gc, or `retained` measures uncollected garbage");
   }
@@ -106,8 +103,7 @@ const output = (args: string[]) =>
     p.on("close", () => ok(out));
   });
 
-// A child is invoked with both; one argument alone is `pnpm bench:memory json`,
-// which runs that format's table only.
+// Both arguments means a child run; one alone names the only format to table.
 const [, , childFormat, childUrl] = process.argv;
 if (childFormat && childUrl) {
   console.log(JSON.stringify(await measure(childFormat as Format, childUrl)));
@@ -161,8 +157,7 @@ if (childFormat && childUrl) {
     }
   }
 
-  // Consumer held under wire speed — measures undici's receive queue, which the
-  // tables above never build at all.
+  // Consumer held under wire speed: measures undici's receive queue.
   const readAhead = async (bytes: number) => {
     const script = fileURLToPath(new URL("readahead.ts", import.meta.url));
     const out = await output([script, `${origin}/feed?bytes=${bytes}`]);

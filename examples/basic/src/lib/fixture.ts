@@ -8,11 +8,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { feed, parseFields } from "@gristmill/fixtures";
 
-/**
- * A path under the repo's own `tmp/`, so an example never litters the host.
- * The directory is gitignored, hence absent in a fresh clone — creating it is
- * the reason this is a function and not a constant.
- */
+/** A path under the repo's gitignored `tmp/`, created on demand. */
 export function scratch(name: string): string {
   const dir = join(import.meta.dirname, "../../../../tmp"); // lib → src → basic → examples → repo
   mkdirSync(dir, { recursive: true });
@@ -20,11 +16,8 @@ export function scratch(name: string): string {
 }
 
 /**
- * The fixture server, in a child process. It has to be separate: in-process, the
- * generator starves the reader and every number becomes a measurement of that —
- * time-to-first-row 48ms -> 2738ms, peak RSS 183MB -> 753MB on the same feed.
- *
- * Take it with `using`: disposal is what kills the child when the run throws.
+ * A child process, not in-process: the generator otherwise starves the reader and
+ * every number measures that instead. Take it with `using` — disposal kills the child.
  */
 export async function startFixture(): Promise<{ origin: string } & Disposable> {
   const server = fileURLToPath(import.meta.resolve("@gristmill/fixtures/server"));
@@ -62,11 +55,7 @@ const FIELDS =
 export const csvFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&fields=${FIELDS}`;
 
-/**
- * The same feed as a `.csv.gz` object. `gzip=1` sets no `content-encoding` —
- * that variant is `gzip=transport`, which fetch would undo before the pipeline
- * saw a compressed byte.
- */
+/** `gzip=1` sets no `content-encoding`; the `gzip=transport` variant fetch would undo. */
 export const gzipFeed = (origin: string, rows: number): string =>
   `${csvFeed(origin, rows)}&gzip=1`;
 
@@ -75,18 +64,12 @@ export async function csvFile(path: string, rows: number): Promise<string> {
   return path;
 }
 
-/**
- * Everything CSV cannot express: a nested <shipping> group, a repeated image
- * link, and an undeclared `g:` prefix on every tag.
- *
- * No throttle — `&bps=` was load-bearing on the old XML parser, whose allocation
- * rate outran the collector. `pnpm bench:memory` still throttles.
- */
+/** Everything CSV cannot express: a nested group, a repeated link, an undeclared `g:` prefix. */
 export const xmlFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&format=xml&ns=g` +
   `&fields=${FIELDS},shipping.country:countryCode,shipping.price:priceIso`;
 
-/** The same nesting as the XML feed, wrapped in `{"items":[…]}` the way JSON feeds ship. */
+/** The same nesting as the XML feed, wrapped in `{"items":[…]}`. */
 export const jsonFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&format=json` +
   `&fields=${FIELDS},shipping.country:countryCode,shipping.price:priceIso`;

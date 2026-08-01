@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-// Which parser per format, and is writing our own worth it? Measured in 64 KB
-// chunks, the way the pipeline reads. DESIGN.md has the results.
+// Which parser per format. Streaming candidates only; DESIGN.md has the results.
 //
-// Streaming parsers only — PapaParse and csv-simple-parser buffer the whole
-// document, failing the hard constraint before throughput matters.
-//
-//   pnpm bench:parsers
+//   pnpm bench:parsers [csv|xml|json|jsonl]
 
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -18,8 +14,7 @@ import { inferSchema, initParser } from "udsv";
 import { SaxesParser } from "saxes";
 import { SaxEventType, SAXParser } from "sax-wasm";
 import { Parser as HtmlParser } from "htmlparser2";
-// Ships no types. Kept in the table as a documented rejection, not a candidate.
-// @ts-expect-error -- no declaration file
+// @ts-expect-error -- ships no declaration file
 import Saxophone from "saxophone";
 import { csvRows, jsonRows, jsonlRows, xmlRows } from "@gristmill/parsers";
 import { feed } from "@gristmill/fixtures";
@@ -32,8 +27,7 @@ type Row = Record<string, string>;
 
 const bytesOf = async (s: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(s).arrayBuffer());
 
-// Generated only for the tables actually being run: `pnpm bench:parsers json`
-// should not spend a minute building a 97 MB XML feed it will not read.
+// Generated only for the tables actually being run.
 let csvBytes!: Uint8Array;
 let xmlBytes!: Uint8Array;
 let jsonBytes!: Uint8Array;
@@ -54,7 +48,6 @@ const bytesStream = (bytes: Uint8Array) =>
     },
   });
 
-/** Count the rows that carry an id. */
 async function countOurs(rows: ReadableStream<{ id?: unknown }>): Promise<number> {
   let n = 0;
   for await (const row of rows) if (row.id) n++;
@@ -100,14 +93,12 @@ const csvCandidates: Candidate[] = [
 
 let wasm!: Uint8Array;
 
-// Every entry but ours only counts tags and throws the document away, so they
-// are all being flattered.
+// Every entry but ours only counts tags and throws the document away.
 const xmlCandidates: Candidate[] = [
   { name: "ours (shipping)", run: () => countOurs(xmlRows(bytesStream(xmlBytes))) },
 
   {
-    // Correct, but allocates an object per element and a string per text
-    // fragment — memory.ts saw that as peak RSS climbing with feed length.
+    // Correct, but peak RSS climbs with feed length: an object per element.
     name: "saxes (replaced), tags only",
     run: () => {
       let n = 0;
@@ -124,8 +115,7 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    // Faster than saxes and unusable: xmlMode still applies HTML error recovery,
-    // so a corrupt feed yields plausible rows with silently wrong nesting.
+    // Unusable: xmlMode still applies HTML error recovery, so a corrupt feed yields wrong nesting.
     name: "htmlparser2, tags only",
     run: () => {
       let n = 0;
@@ -146,8 +136,7 @@ const xmlCandidates: Candidate[] = [
   },
 
   {
-    // Fastest here and least usable: no entity decoding, attributes handed back
-    // unparsed, and malformed input hangs instead of erroring.
+    // Unusable: no entity decoding, unparsed attributes, and malformed input hangs.
     name: "saxophone, tags only",
     run: () =>
       new Promise<number>((resolve, reject) => {
@@ -185,8 +174,6 @@ const xmlCandidates: Candidate[] = [
   },
 ];
 
-// The fixture wraps its rows in `{"items":[…]}`, which is the shape a JSON feed
-// actually ships: an array under a key, alongside a count.
 const jsonCandidates: Candidate[] = [
   {
     name: "ours (shipping)",
@@ -194,17 +181,14 @@ const jsonCandidates: Candidate[] = [
   },
 
   {
-    // Not a candidate: it buffers the whole document, which is the constraint
-    // that ruled out PapaParse. Here to price what splitting costs against
-    // V8's own parser — the ceiling any hand-written JSON parser is bidding for.
+    // Not a candidate: buffers the whole document. The ceiling, not a target.
     name: "JSON.parse whole doc",
     run: () => (JSON.parse(decoder.decode(jsonBytes)) as { items: { id?: unknown }[] }).items
       .filter((r) => r.id).length,
   },
 
   {
-    // The library people reach for. Streams correctly, and pays a token event
-    // per key and per value for a document we only need cut into elements.
+    // Streams correctly, but pays a token event per key and value.
     name: "stream-json",
     run: () =>
       new Promise<number>((resolve, reject) => {
@@ -223,15 +207,12 @@ const jsonCandidates: Candidate[] = [
   },
 ];
 
-// No library entry: `stream-json`'s jsonl parser is the same tokeniser priced in
-// the JSON table, and nothing else streams newline-delimited JSON without
-// buffering. The baseline is the whole argument here anyway.
+// No library entry: nothing else streams newline-delimited JSON without buffering.
 const jsonlCandidates: Candidate[] = [
   { name: "ours (shipping)", run: () => countOurs(jsonlRows(bytesStream(jsonlBytes))) },
 
   {
-    // Not a candidate: buffers the document. Here to price streaming against
-    // the same work done with the file already in memory.
+    // Not a candidate: buffers the document. The ceiling, not a target.
     name: "split + JSON.parse, buffered",
     run: () =>
       decoder
@@ -281,7 +262,6 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   if (counts.size !== 1) console.log(`\nWARNING: parsers disagree on the row count: ${[...counts].join(", ")}`);
 }
 
-// `pnpm bench:parsers` runs every table; `pnpm bench:parsers json xml` runs those.
 const only = process.argv.slice(2).map((s) => s.toLowerCase());
 const asked = (name: string) => only.length === 0 || only.includes(name);
 const FORMATS = ["csv", "xml", "json", "jsonl"];

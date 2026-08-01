@@ -5,8 +5,7 @@
 //   LOG_LEVEL=debug pnpm example:csv # per-batch trace
 //   LOG_FORMAT=json pnpm example:csv # ndjson for a log shipper
 //
-// Edit the constants; no CLI on purpose. The schema and the coercion are in
-// product.ts, the feed URL in fixture.ts.
+// Edit the constants; no CLI on purpose.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";

@@ -12,11 +12,9 @@ export type Store = Disposable & {
 };
 
 /**
- * Change detection, not integrity: a collision costs one missed update, and 53
- * bits of cyrb53 beats a digest per row of 40 GB.
+ * Change detection, not integrity: a collision costs one missed update.
  *
- * ponytail: if a missed update is ever unacceptable, this becomes
- * `createHash("sha256")` and the import gets slower — the knob is right here.
+ * ponytail: swap in `createHash("sha256")` if a missed update is ever unacceptable.
  */
 function rowHash(s: string): string {
   let h1 = 0xdeadbeef;
@@ -34,8 +32,7 @@ function rowHash(s: string): string {
 export function openStore(path: string): Store {
   const db = new DatabaseSync(path);
 
-  // The bulk-load pair. FULL buys durability against power loss, which a
-  // re-runnable import does not need.
+  // The bulk-load pair: a re-runnable import does not need FULL's power-loss durability.
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA synchronous = NORMAL");
 
@@ -53,10 +50,7 @@ export function openStore(path: string): Store {
     )
   `);
 
-  /**
-   * Idempotency is the WHERE clause: an unchanged row fails the predicate, so
-   * SQLite writes nothing and `changes` skips it. Otherwise a SELECT per row.
-   */
+  /** Idempotency is the WHERE clause: an unchanged row fails the predicate, so nothing is written. */
   const upsertOne = db.prepare(`
     INSERT INTO products (id, title, price_minor, currency, stock, availability, updated_at, images, hash)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -79,9 +73,7 @@ export function openStore(path: string): Store {
       let changed = 0;
       for (const p of batch) {
         const images = JSON.stringify(p.images);
-        // Exactly the written columns, in write order, so "hash matches" and
-        // "row unchanged" cannot drift. NUL-separated because a title can
-        // contain a space and shift the field boundaries.
+        // Exactly the written columns, in write order. NUL-separated: a title can contain a space.
         const hash = rowHash(
           `${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
             `${p.availability}\0${p.updatedAt}\0${images}`,

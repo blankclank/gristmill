@@ -1,24 +1,11 @@
 export type JsonRow = Record<string, unknown>;
 
 export type JsonOptions = {
-  /**
-   * Root-level key holding the array of rows. Required unless the document *is*
-   * the array — guessing which of several arrays holds the rows turns a decoy
-   * `"errors": []` into a silent zero-row import. One key, never a nested one:
-   * an array under `{"data":{"products":[…]}}` fails the run rather than being
-   * found by a search that could just as well find the wrong array.
-   */
+  /** Root-level key holding the array of rows. Required unless the document *is* the array; never a nested path. */
   path?: string;
-  /**
-   * Called per unparseable element. A brace-balanced element that `JSON.parse`
-   * rejects leaves the scanner correctly positioned, so the next one still
-   * parses — the same trade as a bad CSV row.
-   */
+  /** Called per unparseable element. */
   onSkip?: (raw: string | undefined) => void;
-  /**
-   * Give up on an element this long and fail the run. Default 1 MB. Unlike CSV
-   * there is nothing to resync to: a newline means nothing to JSON nesting.
-   */
+  /** Fail the run past an element this long. Default 1 MB. */
   maxRowChars?: number;
   /** Any TextDecoder label. Default utf-8; an unknown label throws, never falls back. */
   encoding?: string;
@@ -33,21 +20,9 @@ const RBRACE = 125;
 const LBRACKET = 91;
 const RBRACKET = 93;
 
-/** JSON's whitespace is exactly these four. */
 const isSpace = (c: number) => c === 32 || c === 10 || c === 9 || c === 13;
 
-/**
- * Bytes -> rows, bounded by one element. The scanner tracks string state and
- * nesting depth and nothing else: it finds where each element of the row array
- * starts and ends, and `JSON.parse` turns the span into a value.
- *
- * Building values by hand would be the mistake. `pnpm bench:parsers` puts this
- * at 54% of the throughput of `JSON.parse` over the whole document buffered in
- * memory, so a hand-written value parser is bidding to beat V8's C++ one for a
- * ceiling of 1.85x. Splitting is the part JavaScript can win.
- *
- * Escapes cannot fool it: `[` is six characters, and only a raw `[` counts.
- */
+/** Bytes -> rows, bounded by one element: the scanner only finds spans, `JSON.parse` builds the values. */
 export function jsonRows(
   bytes: ReadableStream<Uint8Array>,
   opts: JsonOptions = {},
@@ -59,18 +34,16 @@ export function jsonRows(
   let buf = "";
   let controller!: TransformStreamDefaultController<JsonRow>;
 
-  /** Containers open. 0 before the document, and while seeking only. */
   let depth = 0;
-  /** Depth inside the row array once it is found, -1 while still seeking. */
+  /** Depth inside the row array once found, -1 while still seeking. */
   let rowDepth = -1;
   /** The last string at depth 1 that a `:` confirmed was a key. */
   let lastKey: string | null = null;
-  /** The row array closed. Whatever follows it is not this feed's business. */
   let closed = false;
 
   const emit = (span: string) => {
     const text = span.trim();
-    if (text === "") return; // `[]`, or the whitespace after the last comma
+    if (text === "") return;
     let value: unknown;
     try {
       value = JSON.parse(text);
@@ -78,22 +51,15 @@ export function jsonRows(
       opts.onSkip?.(text.slice(0, 200));
       return;
     }
-    // A scalar or a nested array is not a row, and casting one would make the
-    // row type a lie rather than a description.
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       opts.onSkip?.(text.slice(0, 200));
       return;
     }
-    // No null prototype needed: `JSON.parse` *defines* `__proto__` rather than
-    // assigning it, so the row's prototype is untouched. Spreading a row
-    // downstream is what would reach the setter.
+    // No null prototype needed: `JSON.parse` defines `__proto__` rather than assigning it.
     controller.enqueue(value as JsonRow);
   };
 
-  /**
-   * One past the closing quote of the string starting at `from`, or -1 when the
-   * chunk ends inside it. A quote closes only after an even run of backslashes.
-   */
+  /** One past the closing quote, or -1 when the chunk ends inside the string. */
   const stringEnd = (from: number): number => {
     let at = from + 1;
     for (;;) {
@@ -106,11 +72,7 @@ export function jsonRows(
     }
   };
 
-  /**
-   * Consume whole elements out of `buf`, returning where the unconsumed tail
-   * starts. An element straddling two chunks is re-scanned from its first
-   * character, never half-applied.
-   */
+  /** Consume whole elements out of `buf`, returning where the unconsumed tail starts. */
   const scan = (final: boolean): number => {
     let pos = 0;
     let elemStart = -1;
@@ -122,9 +84,7 @@ export function jsonRows(
 
           if (c === QUOTE) {
             const end = stringEnd(pos);
-            // ponytail: a string longer than maxRowChars *before* the row array
-            // fails the run. Real metadata is short; if one is not, seeking has
-            // to track string state across chunks instead of holding the string.
+            // ponytail: metadata string longer than maxRowChars fails the run; track string state across chunks if one legitimately is.
             if (end === -1) return final ? buf.length : pos;
             if (depth === 1) {
               let at = end;
@@ -160,14 +120,11 @@ export function jsonRows(
           if (c === RBRACE || c === RBRACKET) depth--;
           pos++;
         }
-        // Everything walked past while seeking is dead: only the row array's
-        // own bytes are ever held.
         if (rowDepth === -1) return pos;
         continue;
       }
 
-      // `d` is local and re-derived from `elemStart` on every rescan: a
-      // half-walked element must not commit its nesting to `depth`.
+      // `d` stays local: a half-walked element must not commit its nesting to `depth`.
       if (elemStart === -1) elemStart = pos;
       let at = elemStart;
       let d = rowDepth;
@@ -208,8 +165,6 @@ export function jsonRows(
         at++;
       }
 
-      // Out of input mid-element. On the last chunk that is a truncated
-      // download, and `flush` fails the run rather than reporting a short feed.
       if (final) return buf.length;
       return elemStart;
     }
@@ -222,8 +177,7 @@ export function jsonRows(
       },
       transform: (chunk) => {
         if (closed) return;
-        // No BOM handling: TextDecoder already strips one, chunk-straddling
-        // included — and `JSON.parse` rejects a document that keeps it.
+        // No BOM handling: TextDecoder already strips one, chunk-straddling included.
         buf += decoder.decode(chunk, { stream: true });
         buf = buf.slice(scan(false));
         if (buf.length > maxRowChars) {

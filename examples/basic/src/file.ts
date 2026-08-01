@@ -4,8 +4,7 @@
 //   pnpm example:file            # ROWS=n for a different size
 //   LOG_LEVEL=debug pnpm example:file
 //
-// Diff this against csv.ts: one import and one line. Hard constraint 4, run
-// rather than asserted.
+// Diff this against csv.ts: one import and one line.
 
 import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";

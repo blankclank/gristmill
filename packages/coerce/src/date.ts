@@ -1,9 +1,7 @@
-// "2016-02-24T11:07+0100 / 2016-02-29T23:07+0100" -> 1456308420000. Epoch ms, not
-// a Date: one number per row, and never throws.
+// "2016-02-24T11:07+0100 / ..." -> epoch ms. Never throws.
 //
-// `Date.parse` alone fails twice over: it is implementation-defined off ISO 8601,
-// so input is gated to ISO shapes first, and a zoneless timestamp reads as *local*
-// time — the same feed would import differently per host.
+// Input is gated to ISO shapes first: `Date.parse` is implementation-defined off
+// ISO 8601, and reads a zoneless timestamp as local time.
 
 /** ISO 8601 date, optionally with a time and optionally with a zone. */
 const ISO =
@@ -14,12 +12,10 @@ const EPOCH_MILLIS = /^\d{13}$/;
 
 export function coerceDate(input: string | number | null | undefined): number | undefined {
   if (input === null || input === undefined) return undefined;
-  // A number takes the same path as its digits: deciding the unit from the
-  // argument's type would put quoted and unquoted 55 years apart.
+  // A number takes the same path as its digits: a type-driven unit would put quoted and unquoted 55 years apart.
   const raw = typeof input === "number" ? (Number.isFinite(input) ? String(input) : "") : input;
 
-  // Merchant Center availability windows are "start / end"; the start is the
-  // date the field means.
+  // Merchant Center availability windows are "start / end"; the start is what the field means.
   const slash = raw.indexOf("/");
   const s = (slash === -1 ? raw : raw.slice(0, slash)).trim();
   if (!s) return undefined;

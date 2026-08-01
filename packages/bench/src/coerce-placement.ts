@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Where does coercion belong — a `normalize` stage, or the schema?
 //
-// A 2x2, because coercing in a transform also drags the domain rules in with it,
-// and comparing inline `if`s against z.int() measures the validator instead:
+// A 2x2, because coercing in a transform drags the domain rules in with it:
 //
 //                        Zod rules           hand-written rules
 //   coerce in a stage    A                   D

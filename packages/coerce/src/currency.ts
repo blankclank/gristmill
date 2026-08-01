@@ -1,5 +1,4 @@
-// ISO 4217 facts, shared with the fixture generator so the two can't disagree —
-// a fixture that thinks JPY has two decimals makes every test a lie.
+// ISO 4217 facts, shared with the fixture generator so the two can't disagree.
 
 /** Currencies whose minor unit is not 1/100. Everything absent here is 2. */
 const MINOR_UNITS: Record<string, number> = {
@@ -17,11 +16,7 @@ export function exponentOf(currency?: string): number {
   return MINOR_UNITS[currency] ?? 2;
 }
 
-/**
- * Symbol -> code, longest first so "zł" wins over a bare "z". Ambiguous by
- * nature — "$" is a dozen currencies — so this is the commonest reading, not a
- * fact. An ISO code in the string always beats it.
- */
+/** Symbol -> code, longest first so "zł" wins over a bare "z". The commonest reading, not a fact. */
 export const SYMBOLS: readonly (readonly [string, string])[] = [
   ["zł", "PLN"], ["Kč", "CZK"], ["kr", "SEK"], ["Ft", "HUF"], ["лв", "BGN"],
   ["€", "EUR"], ["£", "GBP"], ["¥", "JPY"], ["₽", "RUB"], ["₴", "UAH"],

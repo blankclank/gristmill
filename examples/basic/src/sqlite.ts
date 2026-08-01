@@ -1,15 +1,10 @@
 #!/usr/bin/env node
-// The same CSV ingest as csv.ts, landing in SQLite instead of a counter, run
-// twice over the identical feed.
+// The same CSV ingest as csv.ts, landing in SQLite, run twice over the identical feed.
 //
 //   pnpm example:sqlite            # ROWS=n for a different size
 //   LOG_LEVEL=debug pnpm example:sqlite
 //
-// Pass 2 reads and validates the same bytes and writes nothing: the row hash
-// matches, so the upsert's WHERE clause rejects it.
-//
-// A slow sink is the case that used to break bounded memory — DESIGN.md. Watch
-// RSS while this runs; it should not track ROWS.
+// Pass 2 writes nothing: the row hash matches, so the upsert's WHERE clause rejects it.
 
 import { rmSync } from "node:fs";
 import { run } from "@gristmill/core";
@@ -23,9 +18,8 @@ const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;
 const DB = scratch("gristmill-example.db");
 
-// Pass 1 has to write every row for pass 2 to mean anything, so last run's
-// database goes first — WAL sidecars included, or a fresh file recovers from a
-// stale journal. `force` ignores the missing files of a first run, nothing else.
+// Last run's database goes first, WAL sidecars included: a fresh file would
+// otherwise recover from a stale journal.
 for (const suffix of ["", "-wal", "-shm"]) rmSync(DB + suffix, { force: true });
 
 using fixture = await startFixture();

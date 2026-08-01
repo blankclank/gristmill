@@ -24,8 +24,7 @@ test("the last separator is the decimal one when both appear", () => {
 });
 
 test("a lone separator with three digits after it is grouping", () => {
-  // 1.299 is 1299 in Germany, and three decimals is not a thing in a 2-decimal
-  // currency.
+  // 1.299 is 1299 in Germany; three decimals is not a thing in a 2-decimal currency.
   assert.equal(minor("1.299"), 129_900);
   assert.equal(minor("1,299"), 129_900);
   assert.equal(minor("1.29"), 129);

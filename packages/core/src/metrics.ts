@@ -28,8 +28,7 @@ export type MetricsOptions = {
 };
 
 export function createMetrics(opts: MetricsOptions = {}) {
-  // performance.now(), not Date.now(): whole milliseconds round every sub-ms
-  // batch to zero, and a thousand zeroes still sum to zero.
+  // performance.now(), not Date.now(): whole milliseconds round every sub-ms batch to zero.
   const now = opts.now ?? (() => performance.now());
   const progressEvery = opts.progressEveryMs ?? 1000;
   const log = opts.logger;
@@ -64,10 +63,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
       counts[name] = (counts[name] ?? 0) + n;
     },
 
-    /**
-     * Call at the parser, not from `observe` — that runs only once a whole batch
-     * has been normalized, validated and sunk.
-     */
+    /** Call at the parser, not from `observe`: that runs only once a whole batch is sunk. */
     markFirstRow() {
       if (firstRowAt === null) firstRowAt = now();
     },

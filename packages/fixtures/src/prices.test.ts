@@ -1,7 +1,5 @@
-// Subject under test: this generator, not coerceMoney. The property is "every
-// money shape we can emit is readable by the production coercer" — the
-// regression coerce.test.ts structurally cannot catch, since its literals only
-// know what was written by hand on the day.
+// Subject under test: this generator, not coerceMoney. Every money shape it can
+// emit must be readable by the production coercer.
 //
 // Here rather than in coerce because fixtures depends on @gristmill/coerce.
 
@@ -81,8 +79,7 @@ test("the locale rendering coerces in every country in the pool", () => {
     assert.notEqual(m, null, `${row.countryCode} ${row.loc}`);
     assert.equal(m!.minor, Number(row.loc!.replace(/\D/g, "")));
   }
-  // Exact on purpose: adding a locale fails here until someone confirms the
-  // coercer reads the way that country writes money.
+  // Exact on purpose: adding a locale fails here until the coercer is confirmed to read it.
   assert.equal(seen.size, 6);
 });
 

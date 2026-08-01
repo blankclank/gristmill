@@ -29,8 +29,7 @@ test("a bare top-level array needs no path", async () => {
 });
 
 test("an object document without a path fails loudly, never zero rows", async () => {
-  // The guess this refuses to make: `errors` is the first array, and defaulting
-  // to it imports nothing and says nothing.
+  // The guess this refuses to make: `errors` is the first array, and it imports nothing silently.
   await assert.rejects(
     () => parse('{"errors":[],"products":[{"id":"a"}]}', 4),
     /name the array of rows/,

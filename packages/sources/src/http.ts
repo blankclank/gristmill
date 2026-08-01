@@ -9,11 +9,9 @@ import {
 
 /** Either verb: a GET already carries everything a HEAD would have said. */
 function statOf(res: Response): SourceStat {
-  // On a 206 `content-length` is the slice; `*` for the total means unknown,
-  // which is not the same as "it shrank".
+  // On a 206 `content-length` is the slice, and `*` for the total means unknown.
   const total = res.headers.get("content-range")?.split("/")[1];
-  // `fetch` decodes `content-encoding`, so the stated length counts compressed
-  // bytes nobody receives. Unknown beats wrong: `run()` holds the read to it.
+  // `fetch` decodes `content-encoding`, so a stated length would count bytes nobody receives.
   const stated = res.headers.get("content-encoding") ? null : res.headers.get("content-length");
   const raw = total === "*" ? null : (total ?? stated);
   const size = raw === null ? NaN : Number(raw);
@@ -33,20 +31,12 @@ export type HttpSourceOptions = {
 };
 
 /**
- * `open()` with a range throws RangeUnsupported rather than silently returning
- * the whole body from offset zero — the silent case duplicates rows.
+ * `open()` with a range throws RangeUnsupported rather than returning the whole
+ * body from offset zero, which would duplicate rows.
  *
- * Nothing here bounds memory: undici's receive queue does, which is why the
- * node:http adapter that paused its socket was deleted. DESIGN.md.
- *
- * ponytail: `stat()` assumes HEAD works. Servers answering 405 need a ranged-GET
- * probe instead; add it with a test when one turns up. `run()` never reaches
- * this path — it takes the stat off its own GET.
- * ponytail: 429/503 come back as a bare Error, and 304 is unreachable because
- * nothing sends if-none-match. Both are shaped for a poller/retry loop that
- * does not exist yet; classify them when one does, not before.
- * ponytail: `fetch` always decodes `content-encoding`. A feed needing its wire
- * bytes wants the deleted node:http adapter back.
+ * ponytail: `stat()` assumes HEAD works; a 405 origin needs a ranged-GET probe.
+ * ponytail: 429/503 come back as a bare Error; classify them when a retry loop exists.
+ * ponytail: `fetch` always decodes `content-encoding`; wire bytes need a node:http adapter.
  */
 export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
   return {
@@ -59,9 +49,8 @@ export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
     async open(ref, range): Promise<SourceOpen> {
       const headers = new Headers(opts.headers);
       if (range) headers.set("range", `bytes=${range.start}-${range.end ?? ""}`);
-      // Only a strong tag. RFC 9110 13.1.1 makes If-Match a strong comparison,
-      // so sending a weak one asks every compliant origin for a 412 — and nginx
-      // weakens etags on gzip, so a large feed is exactly the one carrying it.
+      // Only a strong tag: RFC 9110 13.1.1 makes If-Match a strong comparison, so a
+      // weak one (nginx gzip) asks every compliant origin for a 412.
       if (ref.etag && !ref.etag.startsWith("W/")) headers.set("if-match", ref.etag);
 
       const res = await fetch(ref.uri, { headers });

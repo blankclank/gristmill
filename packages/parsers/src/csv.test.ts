@@ -37,8 +37,7 @@ test("a messy encoding reads the same as a plain one", async () => {
 
 test("a malformed row is absorbed, and the feed still ends", async () => {
   const rows = await collect(csvRows(feed({ rows: 500, malformed: 0.2 })));
-  // A lone CR splits one row into two, so the count can only grow — and the
-  // last row is not reliably p-499 for the same reason.
+  // A lone CR splits one row into two, so the count can only grow.
   assert.ok(rows.length >= 500, `${rows.length} rows`);
   assert.ok(rows.some((r) => r.id === "p-499"), "the feed stopped short");
 });
@@ -55,8 +54,7 @@ test("delimiter is configurable", async () => {
 });
 
 test("a ragged row pads or truncates — it never borrows the next line", async () => {
-  // uDSV, the fastest parser measured, returns {id:"1",title:"ok\n2",price:"ok,9.99"}
-  // here: two products fused into one. That is why this parser exists.
+  // uDSV, the fastest parser measured, fuses two products into one here.
   const rows = await parse("id,title,price\n1,ok\n2,ok,9.99\n");
   assert.deepEqual(rows, [
     { id: "1", title: "ok", price: "" },
@@ -114,8 +112,7 @@ test("a BOM is stripped even when the first chunk is empty", async () => {
 });
 
 test("a stray quote cannot buffer the rest of the file", async () => {
-  // Without the cap, every byte after the quote is held in one string: on a
-  // 40 GB feed an OOM rather than a skipped row.
+  // Without the cap, every byte after the quote is held in one string.
   let skipped = 0;
   const junk = "x".repeat(200_000);
   const rows = await parse(`id,title\n1,ok\n2,"${junk}\n3,ok\n4,ok\n`, 64 * 1024, {

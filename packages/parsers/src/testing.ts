@@ -3,10 +3,7 @@
 /** Only safe because the inputs here are test-sized. */
 export const collect = <T>(rows: ReadableStream<T>): Promise<T[]> => Array.fromAsync(rows);
 
-/**
- * Fixed-size chunks, so field, row and element boundaries land mid-chunk. Size 1
- * splits every quote, every CRLF and every multi-byte character.
- */
+/** Fixed-size chunks, so boundaries land mid-chunk. Size 1 splits every quote and CRLF. */
 export function chunked(text: string, size: number): ReadableStream<Uint8Array> {
   return chunkedBytes(new TextEncoder().encode(text), size);
 }

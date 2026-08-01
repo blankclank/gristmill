@@ -134,8 +134,7 @@ export function handle(req: Request): Response {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }
 
-  // An object is a .csv.gz the caller decompresses; transport is
-  // content-encoding, which fetch undoes on the way in.
+  // An object is a .csv.gz the caller decompresses; transport is content-encoding, which fetch undoes.
   const gz = q.get("gzip");
   const gzTransport = gz === "transport";
   const gzObject = !!gz && !gzTransport;
@@ -148,8 +147,7 @@ export function handle(req: Request): Response {
     etag: `${q.get("etag") === "weak" ? "W/" : ""}"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
   });
 
-  // Strong comparison, per RFC 9110 13.1.1: a weak tag never matches, which is
-  // what makes `etag=weak` a server no If-Match can satisfy.
+  // Strong comparison, per RFC 9110 13.1.1: a weak tag never matches.
   const ifMatch = req.headers.get("if-match");
   if (ifMatch && ifMatch !== "*") {
     const etag = headers.get("etag")!;
@@ -157,8 +155,7 @@ export function handle(req: Request): Response {
     if (!matched) return new Response("etag mismatch", { status: 412 });
   }
 
-  // Range needs a known total. Only `bytes` gives one without generating the
-  // whole feed first, and gzip would move every offset anyway.
+  // Range needs a known total: only `bytes` gives one without generating the whole feed.
   const total = gz ? undefined : opts.bytes;
   const range = total !== undefined ? parseRange(req.headers.get("range"), total) : undefined;
   headers.set("accept-ranges", total === undefined ? "none" : "bytes");

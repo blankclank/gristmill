@@ -1,11 +1,7 @@
 /** Attributes are `@name`, an element's own text alongside children is `#text`. */
 export type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
 
-/**
- * Null prototype because `__proto__` is a legal element name: on a normal object
- * that assignment reaches the inherited setter, so the field vanishes and the
- * row's prototype becomes whatever the feed sent.
- */
+/** Null prototype because `__proto__` is a legal element name and would otherwise reach the inherited setter. */
 const node = (): XmlNode => ({ __proto__: null }) as unknown as XmlNode;
 
 export type XmlOptions = {
@@ -49,11 +45,7 @@ const ENTITIES = new Map([
 /** Longest reference that means anything is `&#x10FFFF;` — `;` 9 characters along. */
 const MAX_ENTITY = 10;
 
-/**
- * The five named entities plus numeric references; everything else is left as
- * written. DOCTYPE entities are never expanded, making billion-laughs impossible
- * rather than guarded.
- */
+/** DOCTYPE entities are never expanded, making billion-laughs impossible rather than guarded. */
 function decodeEntities(s: string): string {
   let amp = s.indexOf("&");
   if (amp === -1) return s;
@@ -87,24 +79,13 @@ function decodeEntities(s: string): string {
   return at === 0 ? s : out + s.slice(at);
 }
 
-/**
- * Held input no further bytes can complete — an unterminated CDATA or comment.
- *
- * ponytail: a constant until a feed legitimately exceeds it, then an option.
- */
+/** ponytail: a constant until a feed legitimately exceeds it, then an option. */
 const MAX_TOKEN_CHARS = 4_000_000;
 
 /** Without it `<a><a><a>…` grows a frame per element for as long as the bytes last. */
 const MAX_DEPTH = 256;
 
-/**
- * Bytes -> rows, bounded by one row rather than one document. Hand-written after
- * `pnpm bench:parsers` — DESIGN.md has the comparison.
- *
- * Namespaces are deliberately not resolved, and malformed XML is fatal: an
- * unclosed tag swallows every element after it, so "skip and continue" would be
- * inventing structure.
- */
+/** Bytes -> rows, bounded by one row. Namespaces are not resolved, and malformed XML is fatal. */
 export function xmlRows(
   bytes: ReadableStream<Uint8Array>,
   opts: XmlOptions = {},
@@ -134,7 +115,6 @@ export function xmlRows(
   /** Raw name of every open element, by depth. Close tags match in place. */
   const open: string[] = [];
   const frames: Frame[] = [];
-  /** Height of the live stack. Zero until a row starts. */
   let sp = 0;
 
   const row = (text: string): XmlNode => {
@@ -144,7 +124,6 @@ export function xmlRows(
   };
 
   const decoder = new TextDecoder(opts.encoding);
-  /** Unconsumed input. At most one incomplete token; see `MAX_TOKEN_CHARS`. */
   let buf = "";
   /** Characters dropped from the front of `buf`, for error positions. */
   let consumed = 0;
@@ -195,7 +174,7 @@ export function xmlRows(
   };
 
   const onText = (from: number, to: number, entities: boolean) => {
-    if (sp === 0) return; // outside a row, and outside the row's subtree
+    if (sp === 0) return;
     const frame = frames[sp - 1]!;
     if (frame.text === "") {
       // Indentation trims to nothing, so it never becomes a string.
@@ -248,10 +227,7 @@ export function xmlRows(
     }
   };
 
-  /**
-   * Consume whole tokens out of `buf`, returning where the unconsumed tail
-   * starts. A tag straddling two chunks is re-read, never half-applied.
-   */
+  /** Consume whole tokens out of `buf`, returning where the unconsumed tail starts. */
   const scan = (final: boolean): number => {
     let pos = 0;
     for (;;) {

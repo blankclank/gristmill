@@ -1,6 +1,4 @@
-// The HTTP surface: params in, headers and status out. What the bytes contain
-// is feed.test.ts and defects.test.ts; this file only proves the query string
-// reaches the generator and that nonsense is refused rather than served.
+// The HTTP surface: params in, headers and status out. The bytes are feed.test.ts.
 
 import { gunzipSync } from "node:zlib";
 import { test } from "node:test";
@@ -20,8 +18,7 @@ test("params reach the generator", async () => {
 });
 
 test("gzip=1 is an object, gzip=transport is an encoding", async () => {
-  // content-encoding on the object form would have fetch undo the compression
-  // in transit, which is the opposite of shipping a .csv.gz.
+  // content-encoding on the object form would have fetch undo the compression in transit.
   const gz = handle(new Request("http://x/feed?rows=10&gzip=1"));
   assert.equal(gz.headers.get("content-encoding"), null);
   assert.equal(gz.headers.get("content-type"), "application/gzip");

@@ -23,8 +23,7 @@ test("unknown kinds and bad names are rejected, not guessed", () => {
 });
 
 test("a field name cannot reach an object's prototype", () => {
-  // `nest` indexes a plain object, and at["__proto__"] is the prototype rather
-  // than a key: this wrote onto Object.prototype and corrupted every later row.
+  // `nest` indexes a plain object, so at["__proto__"] would write onto Object.prototype.
   assert.throws(() => parseFields("__proto__.polluted:id"), /reserved field name/);
   assert.throws(() => parseFields("a.constructor.b:id"), /reserved field name/);
   assert.doesNotThrow(() => parseFields("bad:id"));
@@ -36,9 +35,7 @@ test("duplicates are caught on the columns, not just the field names", () => {
 });
 
 test("a field cannot be both a value and a group", async () => {
-  // Distinct columns, so the duplicate check passes them — and then nest would
-  // have to make `shipping` a string and an object at once, dropping one while
-  // CSV kept both.
+  // Distinct columns pass the duplicate check, but nest cannot make `shipping` a string and an object.
   assert.throws(
     () => parseFields("id,shipping:id,shipping.price:priceIso"),
     /shipping is also a group/,

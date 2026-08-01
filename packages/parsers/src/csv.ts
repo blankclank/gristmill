@@ -2,15 +2,9 @@ export type Row = Record<string, string>;
 
 export type CsvOptions = {
   delimiter?: string;
-  /**
-   * Called per unparseable row. A wrong field count is a data defect, not a
-   * parse failure — padded or truncated to the header and left for the schema.
-   */
+  /** Called per unparseable row. A wrong field count is a data defect, not a parse failure. */
   onSkip?: (raw: string | undefined) => void;
-  /**
-   * Give up on a row this long and resync at the next newline — one stray quote
-   * otherwise makes the rest of the file a single field. Default 1 MB.
-   */
+  /** Give up on a row this long and resync at the next newline. Default 1 MB. */
   maxRowChars?: number;
   /** Any TextDecoder label. Default utf-8; an unknown label throws, never falls back. */
   encoding?: string;
@@ -20,10 +14,7 @@ const QUOTE = 34;
 const CR = 13;
 const LF = 10;
 
-/**
- * Bytes -> rows, bounded by one row. Hand-written after `pnpm bench:parsers`;
- * DESIGN.md has the comparison, including why uDSV lost on ragged rows.
- */
+/** Bytes -> rows, bounded by one row. DESIGN.md has the comparison against the libraries. */
 export function csvRows(
   bytes: ReadableStream<Uint8Array>,
   opts: CsvOptions = {},
@@ -62,16 +53,13 @@ export function csvRows(
     controller.enqueue(row);
   };
 
-  /**
-   * Consume whole fields out of `buf`, returning where the unconsumed tail
-   * starts. A value split across chunks is held rather than emitted short.
-   */
+  /** Consume whole fields out of `buf`, returning where the unconsumed tail starts. */
   const drain = (final: boolean): number => {
     let pos = 0;
 
     if (skipping) {
       const nl = buf.indexOf("\n");
-      if (nl === -1) return buf.length; // still inside the abandoned row
+      if (nl === -1) return buf.length;
       skipping = false;
       pos = nl + 1;
     }
@@ -107,8 +95,7 @@ export function csvRows(
         for (;;) {
           const q = buf.indexOf('"', at);
           if (q === -1) break;
-          // Ambiguous: the next chunk decides whether it closes the field or is
-          // the first half of an escaped `""`.
+          // The next chunk decides whether it closes the field or is half of an escaped `""`.
           if (q + 1 >= buf.length && !final) return pos;
           if (buf.charCodeAt(q + 1) === QUOTE) {
             out += buf.slice(at, q + 1); // "" is one literal quote
@@ -121,7 +108,7 @@ export function csvRows(
           break;
         }
         if (!closed) {
-          if (!final) return pos; // the quote may close in the next chunk
+          if (!final) return pos;
           opts.onSkip?.(buf.slice(pos));
           fields = [];
           return buf.length;
@@ -135,7 +122,7 @@ export function csvRows(
           if (c === delimiter || c === CR || c === LF) break;
           at++;
         }
-        if (at === buf.length && !final) return pos; // terminator not seen yet
+        if (at === buf.length && !final) return pos;
         value = buf.slice(pos, at);
         pos = at;
       }
@@ -155,7 +142,6 @@ export function csvRows(
         buf += decoder.decode(chunk, { stream: true });
         buf = buf.slice(drain(false));
 
-        // One partial row is left. Past the limit, no further input parses it.
         if (buf.length > maxRowChars) {
           opts.onSkip?.(buf.slice(0, 200));
           fields = [];

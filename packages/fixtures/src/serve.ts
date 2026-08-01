@@ -10,12 +10,10 @@ export type Fixture = {
 };
 
 /**
- * A `Request -> Response` handler on `node:http`. Backpressure is the point:
- * `Readable.fromWeb` pulls on demand, so a throttled feed throttles the
- * generator rather than buffering ahead of the client.
+ * A `Request -> Response` handler on `node:http`. `Readable.fromWeb` pulls on
+ * demand, so a throttled feed throttles the generator rather than buffering.
  *
- * ponytail: no request body. The fixture answers GET and HEAD; add one when
- * something needs to POST.
+ * ponytail: no request body — GET and HEAD only.
  */
 export function serve(
   handle: (req: Request) => Response,
@@ -25,8 +23,7 @@ export function serve(
 ): Promise<Fixture> {
   const server = http.createServer((req, res) => void respond(handle, req, res));
 
-  // A feed at `bps=2000` or `ttfb=30000` is slow on purpose; the default 300s
-  // request timeout would kill it as a stall.
+  // A feed at `bps=2000` is slow on purpose; the default 300s timeout would kill it as a stall.
   server.timeout = 0;
   server.requestTimeout = 0;
   server.headersTimeout = 0;
@@ -78,8 +75,7 @@ async function respond(
   try {
     await pipeline(Readable.fromWeb(out.body), res);
   } catch {
-    // `abortAt` errors the feed mid-body. A clean `end()` would look like a
-    // complete short response.
+    // `abortAt` errors mid-body: a clean `end()` would look like a complete short response.
     res.destroy();
   }
 }

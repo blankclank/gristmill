@@ -14,11 +14,9 @@ export type Serializer = {
   tail?: () => string;
   /** Legal but hostile: must decode back to exactly what `row` gives. */
   messyRow?: Render;
-  /** Damaged element, intact document — the parser is meant to skip and carry
-   *  on. Absent when a format has no recovery to exercise. */
+  /** Damaged element, intact document: the parser is meant to skip and carry on. */
   malformedRow?: Render;
-  /** Unrecoverable: a run must not report a clean success. Invalid-but-well-
-   *  formed rows are not this — they come from bad() and render through `row`. */
+  /** Unrecoverable: a run must not report a clean success. */
   brokenRow: Render;
 };
 
@@ -64,8 +62,7 @@ function dsv(schema: Schema, delimiter: string, contentType: string, ext: string
       ])();
     },
 
-    // csvRows never throws, so the damage here is lost rows: an unterminated
-    // quote is the one defect that eats what follows it.
+    // csvRows never throws, so the damage here is lost rows.
     brokenRow: (row, _i, rand) =>
       pick(rand, [
         () => `${first(row)}${delimiter}"unterminated\n`,
@@ -96,11 +93,7 @@ type XmlStyle = {
   reverse?: boolean;
 };
 
-/**
- * A dotted name is a sub-element, a counted field is the same tag repeated, and
- * `ns` prefixes every name the way Merchant Center does — without declaring the
- * namespace, because that is what real feeds do.
- */
+/** A dotted name is a sub-element, a counted field is the same tag repeated. `ns` is never declared, as real feeds do. */
 function xmlBody(node: Nested, ns: string, style: XmlStyle = {}): string {
   const { leaf = xmlEscape, between = "", selfClose = false, reverse = false } = style;
   const entries = Object.entries(node);
@@ -173,8 +166,7 @@ export function serializer(
         row: (row) => item(body(row)),
         tail: () => "</feed>\n",
 
-        // All legal, all decoding to the same row: text is trimmed and
-        // indentation never becomes a value.
+        // All legal, all decoding to the same row.
         messyRow: (row, _i, rand) =>
           item(
             pick(rand, [
@@ -187,8 +179,7 @@ export function serializer(
             ])(),
           ),
 
-        // No malformedRow: xmlRows has no skip path, so a damaged element can
-        // only be fatal.
+        // No malformedRow: xmlRows has no skip path, so a damaged element can only be fatal.
         brokenRow: (row, _i, rand) => {
           const id = xmlEscape(first(row));
           return pick(rand, [
@@ -207,8 +198,7 @@ export function serializer(
   }
 }
 
-/** Compact input only: escaping a pretty-printed layout would put an escape
- *  sequence outside a string and stop being JSON. */
+/** Compact input only: a pretty-printed layout would put the escape outside a string. */
 const asciiOnly = (s: string) =>
   s.replace(/[^\x20-\x7E]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
@@ -219,8 +209,7 @@ const reverseKeys = (v: Nested): Nested =>
       .map(([k, x]) => [k, x && typeof x === "object" && !Array.isArray(x) ? reverseKeys(x) : x]),
   );
 
-/** `indent` is for `json` only: NDJSON is one object per line, so a wrapped
- *  jsonl element would stop being the format rather than stress it. */
+/** `indent` is for `json` only: a wrapped jsonl element stops being NDJSON. */
 function jsonMessy(schema: Schema, row: Row, rand: () => number, indent: boolean): string {
   const o = nest(schema, row);
   const compact = [

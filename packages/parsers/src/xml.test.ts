@@ -98,10 +98,7 @@ test("namespace prefixes are dropped unless asked for", async () => {
 });
 
 test("an element named __proto__ is a field, not the prototype", async () => {
-  // Legal XML, and on a normal object the assignment reaches the inherited
-  // setter: the field vanished from the row and the row's prototype became
-  // [Object.prototype, {polluted}] — so it answered to `instanceof Array` and
-  // had a `length` of 2.
+  // Legal XML: on a normal object the assignment reaches the inherited setter.
   const rows = await parse(
     `<feed><item><id>1</id><__proto__><polluted>yes</polluted></__proto__></item></feed>`,
   );
@@ -135,12 +132,10 @@ test("numeric character references decode, decimal and hex", async () => {
 });
 
 test("an entity nobody declared stays exactly as written", async () => {
-  // Bare `&` is malformed XML and every feed ships it. Failing a catalogue over
-  // one character is the wrong trade; inventing a value for `&nbsp;` is worse.
+  // Bare `&` is malformed XML and every feed ships it.
   const rows = await parse(
     `<f><item><a>Tom &amp; Jerry</a><b>M&S</b><c>a&nbsp;b</c>` +
-      // Why the lookup is a Map: on an object literal these resolve to a
-      // function and a prototype.
+      // Why the lookup is a Map: on an object literal these resolve to a function and a prototype.
       `<d>&constructor;&__proto__;</d></item></f>`,
   );
   sameShape(rows[0], { a: "Tom & Jerry", b: "M&S", c: "a&nbsp;b", d: "&constructor;&__proto__;" });
@@ -177,9 +172,7 @@ for (const [name, doc] of [
 }
 
 test("a token that never ends is dropped rather than buffered forever", async () => {
-  // The XML spelling of the CSV parser's maxRowChars: without these, one
-  // unclosed construct turns the rest of a 40 GB feed into a single token or a
-  // single stack.
+  // Without the caps, one unclosed construct turns the rest of the feed into a single token.
   const forever = (head: string, piece: string) => {
     let n = 0;
     return new ReadableStream<Uint8Array>({
@@ -195,16 +188,12 @@ test("a token that never ends is dropped rather than buffered forever", async ()
 });
 
 test("malformed XML fails the run rather than truncating it", async () => {
-  // One row per feed: the parser dies on the first corruption it meets, so a
-  // long feed only ever proves one of the six in the pool. `from` picks which.
+  // One row per feed: the parser dies on the first corruption, so `from` picks which one.
   for (let from = 0; from <= 14; from++) {
     await assert.rejects(collect(xmlRows(feed({ rows: 1, from, format: "xml", broken: 1 }))));
   }
 });
 
-// CDATA, character references, comments, processing instructions, self-closing
-// empties, indentation and reordered children — the only coverage those
-// branches get from a real feed rather than a hand-written literal.
 test("a messy encoding reads the same as a plain one", async () => {
   const schema = parseFields("id,title,description,price:priceIso,img:additionalImage[2],shipping.country:countryCode");
   const of = (opts: object) => collect(xmlRows(feed({ rows: 300, format: "xml", schema, ...opts })));
@@ -222,8 +211,7 @@ test("the result is identical whatever the chunk boundaries are", async () => {
 });
 
 test("every token survives being cut in half, at every offset", async () => {
-  // A token held for the next chunk is the one thing in this parser that can
-  // silently run twice, so split at every character, not at sampled sizes.
+  // A held token is the one thing that can silently run twice, so split at every character.
   const doc =
     `<?xml version="1.0"?><!DOCTYPE f [<!ENTITY e "x">]><f><!--c--><item id="1">` +
     `<a>caf&#233; &amp; bar</a><b><![CDATA[<raw> & co]]></b><c x='>'/><d><e>1</e><e>2</e></d>` +

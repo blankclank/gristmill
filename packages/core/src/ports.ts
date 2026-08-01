@@ -9,10 +9,8 @@ export type SourceRef = {
 
 export type SourceStat = {
   /**
-   * The object's size, not a ranged slice's — a 206 reports the whole. `run()`
-   * never ranges, so it holds its read to this exactly. Undefined when the
-   * source won't say: chunked HTTP, mainly, and any body a `content-encoding`
-   * is decoded out of, where the stated length counts bytes nobody sees.
+   * The object's size, not a ranged slice's; `run()` holds its read to this exactly.
+   * Undefined when the source won't say: chunked HTTP, or a decoded `content-encoding`.
    */
   size?: number;
   etag?: string;

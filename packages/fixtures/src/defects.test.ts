@@ -1,6 +1,4 @@
-// One test per tier, asserting the contract that tier promises. What a parser
-// actually does with them belongs to the parser suites; this file only proves
-// the generator emits what it claims to.
+// One test per tier: this file only proves the generator emits what it claims to.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -56,8 +54,7 @@ test("bad: the values are junk, the document is not", async () => {
   }
 });
 
-// JSON.parse is the reference implementation, so json and jsonl round-trip
-// here. CSV and XML do it against their own parsers, in packages/parsers.
+// JSON.parse is the reference implementation; CSV and XML round-trip in packages/parsers.
 test("messy: legal encodings the reader must see through", async () => {
   for (const format of FORMATS) {
     const text = await at(format, { messy: 0.5 });

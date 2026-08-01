@@ -1,6 +1,4 @@
-// The package's public surface. Everything else is reachable by path, on
-// purpose: `./server` and `./serve` for the HTTP fixture, relative imports
-// within the package.
+// The package's public surface. `./server` and `./serve` are reachable by path.
 
 export { type Row } from "./fields.ts";
 export { parseFields, makeRow, PRESETS, type Schema } from "./schema.ts";

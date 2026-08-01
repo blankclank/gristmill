@@ -23,12 +23,7 @@ const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
 const COUNT_RE = /^(.*)\[(\d+)\]$/;
 const MAX_COUNT = 100;
 
-/**
- * `fields=id,title,net:priceDot,img:additionalImage[3]` -> a schema.
- *
- * Entry syntax: `[name ":"] kind [ "[" count "]" ]`. Unknown kinds are an error,
- * not a guess. A dotted name nests in JSON and XML and stays literal in CSV.
- */
+/** Entry syntax: `[name ":"] kind [ "[" count "]" ]`. A dotted name nests in JSON and XML, literal in CSV. */
 export function parseFields(spec: string): Schema {
   const fields = spec
     .split(",")
@@ -68,14 +63,12 @@ export function parseFields(spec: string): Schema {
     });
 
   if (!fields.length) throw new Error("fields is empty");
-  // On the flat columns: `img:additionalImage[3]` and `img_0:id` are distinct
-  // names both emitting an `img_0` column.
+  // On the flat columns: `img:additionalImage[3]` and `img_0:id` both emit `img_0`.
   const names = columnsOf(fields);
   const dupes = names.filter((n, i, all) => all.indexOf(n) !== i);
   if (dupes.length) throw new Error(`duplicate field name: ${dupes[0]}`);
 
-  // `shipping` and `shipping.price` pass the check above, then disagree between
-  // formats — `nest` cannot make `shipping` a string and an object at once.
+  // `nest` cannot make `shipping` a string and an object at once.
   const paths = new Set(fields.map((f) => f.name));
   for (const f of fields) {
     const path = f.name.split(".");
@@ -136,10 +129,7 @@ export const isPreset = (s: string): s is PresetName => Object.hasOwn(PRESETS, s
 
 export const defaultSchema = (): Schema => parseFields(PRESETS.catalogue);
 
-/**
- * Pure over (schema, index, seed): each field draws from its own salted stream,
- * so adding or removing a field never shifts another field's value.
- */
+/** Each field draws from its own salted stream, so adding one never shifts another's value. */
 export function makeRow(schema: Schema, index: number, seed: number, defective = false): Row {
   const ctx = rowCtx(index, seed);
   const row: Row = {};

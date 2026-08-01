@@ -1,5 +1,4 @@
-// "12,99 zł" -> 1299. Runs once per money field per row, the hottest thing after
-// the parser. Never throws: a bad value returns null and the caller counts it.
+// "12,99 zł" -> 1299. Never throws: a bad value returns null and the caller counts it.
 
 import { exponentOf, SYMBOLS } from "./currency.ts";
 
@@ -34,12 +33,9 @@ function findCurrency(s: string): string | undefined {
  * A price of unknown formatting -> minor units.
  *
  * The hard case is one separator with three digits after it: `1.299` is 1299 in
- * Germany, so a three-digit tail reads as grouping unless the currency has three
- * decimals. With both separators present the *last* one is the decimal.
+ * Germany, so a three-digit tail reads as grouping. With both present the last wins.
  *
- * @param opts.currency  fallback when the string doesn't name one
- * @param opts.minorUnits input is already minor units ("129900") — undetectable
- *   from the string alone
+ * @param opts.minorUnits input is already minor units ("129900"), undetectable from the string
  */
 export function coerceMoney(
   input: string | number | null | undefined,
@@ -93,8 +89,7 @@ export function coerceMoney(
     minor = Number(whole);
   } else {
     const scaled = frac.length > exp ? frac.slice(0, exp) : frac.padEnd(exp, "0");
-    // Round, not truncate, when the input is finer than the currency: 12.9999 EUR
-    // is malformed and 13.00 beats dropping the tail.
+    // Round, not truncate, when the input is finer than the currency.
     const carry = frac.length > exp && frac[exp]! >= "5" ? 1 : 0;
     minor = Number(whole) * 10 ** exp + Number(scaled || "0") + carry;
   }

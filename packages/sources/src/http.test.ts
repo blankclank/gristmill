@@ -39,8 +39,7 @@ test("open: a ranged stat reports the object's size, not the slice's", async () 
 });
 
 test("open: a 206 that won't name the total reports no size, not the slice's", async () => {
-  // `bytes 0-99/*` is legal and means "partial, total unknown". The fixture
-  // can't produce it, so this one brings its own server.
+  // `bytes 0-99/*` means "partial, total unknown"; the fixture can't produce it.
   const odd = await serve(
     () =>
       new Response("x".repeat(100), {
@@ -97,9 +96,7 @@ test("open: etag mismatch is refused, match is served", async () => {
 });
 
 test("open: a weak etag is still a guard, without asking for a 412", async () => {
-  // RFC 9110 13.1.1 makes If-Match a strong comparison, so sending a weak tag
-  // asks a compliant origin to refuse every time — and nginx weakens etags on
-  // gzip, so a large feed is exactly the one carrying it.
+  // RFC 9110 13.1.1 makes If-Match a strong comparison, so a weak tag is refused every time.
   const ref = { uri: uri("bytes=1000&etag=weak") } as const;
   const { etag } = await src.stat(ref);
   assert.ok(etag?.startsWith('W/'), `fixture served a strong etag: ${etag}`);
@@ -121,11 +118,8 @@ test("open: server error surfaces", async () => {
 });
 
 test("open: a feed that dies mid-body fails the read instead of ending short", async () => {
-  // Short-but-clean is the dangerous shape: 20 KB of a 200 KB feed, `done`, and
-  // a successful import that dropped 90% of the rows.
-  //
-  // `chunk` is small so the abort lands mid-body. At the default 64 KB the first
-  // pull exceeds abortAt and `open()` fails instead — a different path.
+  // `chunk` is small so the abort lands mid-body: at 64 KB the first pull
+  // exceeds abortAt and `open()` fails instead, which is a different path.
   const ref = { uri: uri("bytes=200000&abortAt=20000&chunk=4096") } as const;
   await assert.rejects(drain(await src.open(ref)));
 });

@@ -45,11 +45,10 @@ export type RawOptions<Raw> = Common<Raw> & {
 export type PipelineOptions<Raw, Out> = ValidatedOptions<Raw, Out> | RawOptions<Raw>;
 
 /**
- * source -> parse -> batch -> sink, with the instrumentation built in.
+ * source -> parse -> batch -> sink.
  *
- * ponytail: batches on row count only. DESIGN.md's "N rows or M ms" matters for
- * trickling sources; a file always has the next row ready. Add the timer when a
- * streaming ingress lands.
+ * ponytail: batches on row count only; add the "N rows or M ms" timer when a
+ * trickling ingress lands.
  */
 export function run<Raw, Out>(opts: ValidatedOptions<Raw, Out>): Promise<RunReport>;
 export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
@@ -86,11 +85,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   let fetchMs = 0;
   let pullStartedAt: number | null = null;
 
-  /**
-   * Charge the outstanding read up to `until`, clamped to the current window: a
-   * read stays in flight across a flush, so charging it end to end bills the
-   * flush to `fetch` and parse absorbs the error twice.
-   */
+  /** Clamped to the current window: a read in flight across a flush would bill the flush to `fetch`. */
   const chargeFetch = (until: number) => {
     if (pullStartedAt === null) return;
     fetchMs += until - Math.max(pullStartedAt, loopStart);
@@ -187,14 +182,11 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   // Cancel, not a flag: polling never gets a turn while a read is outstanding.
   const onAbort = () => void source_.cancel(signal?.reason).catch(() => {});
   signal?.addEventListener("abort", onAbort, { once: true });
-  // A listener added after the abort never fires, and `open` is long enough to
-  // abort inside it.
+  // A listener added after the abort never fires.
   if (signal?.aborted) onAbort();
 
   try {
     const input = await decompressed(counted, decompress);
-    // A throw out of the body cancels the parser, which is the cleanup the catch
-    // below used to do by hand.
     for await (const value of parse(input, ctx)) {
       signal?.throwIfAborted();
       if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
@@ -205,9 +197,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     signal?.throwIfAborted();
     if (batch.length) await flush();
     else closeReadWindow();
-    // A short read can parse clean, so no parser is the place to catch it.
-    // Throws: a resolved promise means the caller upserts a partial feed, and a
-    // full-mode import missing its tail deletes by omission.
+    // Throws rather than reports: a resolved promise lets the caller upsert a partial feed.
     if (stat.size !== undefined && bytes !== stat.size) {
       throw new TruncatedRead(ref.uri, bytes, stat.size);
     }

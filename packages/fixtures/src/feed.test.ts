@@ -1,6 +1,4 @@
-// Stream mechanics: shape of a clean document, and the knobs that govern how
-// its bytes arrive. Per-tier damage contracts are defects.test.ts; the HTTP
-// surface is server.test.ts.
+// Stream mechanics: a clean document's shape, and the knobs governing how its bytes arrive.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -46,9 +44,7 @@ test("bytes target and chunk size", async () => {
   assert.ok(n < 200_000 + 4096 + 1024, `${n} bytes`);
 });
 
-// That the document survives `bad` is defects.test.ts, per format. What is
-// asserted here is the coercion contract on the default schema: a row goes bad
-// whole, so every kind in it fails to read, and only some rows are picked.
+// The coercion contract: a row goes bad whole, so every kind in it fails to read.
 test("a bad row is bad in every field, and not every row is bad", async () => {
   const jsonl = (await feedText({ rows: 500, bad: 0.2, format: "jsonl" })).trimEnd().split("\n");
   const parsed = jsonl.map((l) => JSON.parse(l));

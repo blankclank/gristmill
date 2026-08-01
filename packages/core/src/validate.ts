@@ -14,9 +14,8 @@ const pathOf = (issue: StandardSchemaV1.Issue): string =>
   issue.path?.map((p) => String(typeof p === "object" ? p.key : p)).join(".") ?? "";
 
 /**
- * Never throws on a bad row: exception construction captures a stack trace, and
- * a bad feed is all bad rows. Sync validators are not awaited either — `await`
- * on a plain value still costs a microtask per row.
+ * Never throws on a bad row: a stack trace per row is the cost when a whole feed is bad.
+ * Sync validators are not awaited either — `await` on a plain value costs a microtask.
  */
 export async function validateBatch<Out>(
   schema: StandardSchemaV1<unknown, Out>,
@@ -25,8 +24,7 @@ export async function validateBatch<Out>(
   issues: IssueSummary,
   sampleLimit: number,
 ): Promise<Out[]> {
-  // Bound, not just hoisted: the spec doesn't require validate to be a closure,
-  // and a class-based schema calling `this` throws the moment it's detached.
+  // Bound, not just hoisted: a class-based schema calling `this` throws once detached.
   const props = schema["~standard"];
   const validate = props.validate.bind(props);
   const out: Out[] = [];
