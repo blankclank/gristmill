@@ -537,6 +537,25 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
   }
 });
 
+test("a batchSize that would disable the flush bound is refused, not honoured", async () => {
+  // `batch.length >= NaN` is false forever, so the whole feed lands in one batch: measured
+  // at 2238 MB against 266 MB for the same 800k rows.
+  for (const batchSize of [0, -1, NaN]) {
+    await assert.rejects(
+      run({
+        source: memorySource(rowsText(10)),
+        ref,
+        parse: lines,
+        batchSize,
+        logger: noopLogger,
+        sink: () => {},
+      }),
+      /batchSize must be at least 1/,
+      `batchSize: ${batchSize}`,
+    );
+  }
+});
+
 const compress = async (text: string, format: Decompress): Promise<Uint8Array> => {
   const s = new Blob([text]).stream().pipeThrough(
     new CompressionStream(format),

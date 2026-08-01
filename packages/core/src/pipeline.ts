@@ -61,6 +61,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
+  if (!(batchSize >= 1)) throw new Error(`batchSize must be at least 1, got: ${batchSize}`);
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? createLogger()).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
