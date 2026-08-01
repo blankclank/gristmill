@@ -17,9 +17,6 @@ importers:
 
   examples/basic:
     dependencies:
-      '@gristmill/adapter-fetch':
-        specifier: workspace:*
-        version: link:../../packages/adapter-fetch
       '@gristmill/coerce':
         specifier: workspace:*
         version: link:../../packages/coerce
@@ -32,6 +29,9 @@ importers:
       '@gristmill/parsers':
         specifier: workspace:*
         version: link:../../packages/parsers
+      '@gristmill/sources':
+        specifier: workspace:*
+        version: link:../../packages/sources
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
@@ -39,21 +39,8 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
 
-  packages/adapter-fetch:
-    dependencies:
-      '@gristmill/core':
-        specifier: workspace:*
-        version: link:../core
-    devDependencies:
-      '@gristmill/fixtures':
-        specifier: workspace:*
-        version: link:../fixtures
-
   packages/bench:
     dependencies:
-      '@gristmill/adapter-fetch':
-        specifier: workspace:*
-        version: link:../adapter-fetch
       '@gristmill/coerce':
         specifier: workspace:*
         version: link:../coerce
@@ -63,6 +50,9 @@ importers:
       '@gristmill/parsers':
         specifier: workspace:*
         version: link:../parsers
+      '@gristmill/sources':
+        specifier: workspace:*
+        version: link:../sources
       '@sinclair/typebox':
         specifier: ^0.34.52
         version: 0.34.52
@@ -113,6 +103,16 @@ importers:
         version: link:../coerce
 
   packages/parsers:
+    devDependencies:
+      '@gristmill/fixtures':
+        specifier: workspace:*
+        version: link:../fixtures
+
+  packages/sources:
+    dependencies:
+      '@gristmill/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
       '@gristmill/fixtures':
         specifier: workspace:*

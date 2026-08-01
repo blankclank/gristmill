@@ -6,10 +6,11 @@
   "scripts": {
     "start:csv": "node src/csv.ts",
     "start:xml": "node src/xml.ts",
+    "start:file": "node src/file.ts",
     "start:sqlite": "node src/sqlite.ts"
   },
   "dependencies": {
-    "@gristmill/adapter-fetch": "workspace:*",
+    "@gristmill/sources": "workspace:*",
     "@gristmill/coerce": "workspace:*",
     "@gristmill/core": "workspace:*",
     "@gristmill/fixtures": "workspace:*",

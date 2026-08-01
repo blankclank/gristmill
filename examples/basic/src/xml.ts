@@ -9,7 +9,7 @@
 // shape, and product.ts holds both normalizers side by side.
 
 import { run } from "@gristmill/core";
-import { httpSource } from "@gristmill/adapter-fetch";
+import { httpSource } from "@gristmill/sources";
 import { xmlRows } from "@gristmill/parsers";
 import { productSchema, summarize, xmlProduct } from "./product.ts";
 import { startFixture, xmlFeed } from "./fixture.ts";

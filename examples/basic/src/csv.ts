@@ -9,7 +9,7 @@
 // schema and the coercion are in product.ts, the feed URL in fixture.ts.
 
 import { run } from "@gristmill/core";
-import { httpSource } from "@gristmill/adapter-fetch";
+import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { csvProduct, productSchema, summarize } from "./product.ts";
 import { csvFeed, startFixture } from "./fixture.ts";

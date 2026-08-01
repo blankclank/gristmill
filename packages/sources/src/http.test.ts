@@ -3,16 +3,14 @@ import assert from "node:assert/strict";
 import { RangeUnsupported, SourceChanged } from "@gristmill/core";
 import { handle } from "@gristmill/fixtures/server";
 import { serve } from "@gristmill/fixtures/serve";
-import { httpSource } from "./http-source.ts";
+import { httpSource } from "./http.ts";
+import { drain } from "./testing.ts";
 
 const server = await serve(handle);
 after(() => server.close());
 
 const uri = (qs: string) => `${server.origin}/feed?${qs}`;
 const src = httpSource();
-
-const drain = async (s: { stream: ReadableStream<Uint8Array> }) =>
-  new Uint8Array(await new Response(s.stream).arrayBuffer());
 
 test("stat: sized source advertises ranges", async () => {
   const s = await src.stat({ uri: uri("bytes=100000") });

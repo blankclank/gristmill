@@ -17,7 +17,7 @@ packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — ships no `node:` imports
   parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV and XML, no dependencies
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
-  adapter-fetch/ @gristmill/adapter-fetch the SourceReader, over global fetch. 74 lines
+  sources/       @gristmill/sources       the SourceReaders — HTTP over global fetch, and files
   fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
   bench/         @gristmill/bench         measurements that settle a design question
 examples/
@@ -36,6 +36,7 @@ pnpm test                 # node --test, no framework
 pnpm typecheck
 pnpm example:csv          # fetch a generated feed, parse it, print counts
 pnpm example:xml          # the same schema and sink, fed by nested XML
+pnpm example:file         # the same feed off local disk — one import differs
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
 pnpm bench:validators     # Standard Schema implementations
 pnpm bench:parsers        # CSV and XML parsers, in 64 KB chunks

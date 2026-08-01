@@ -5,20 +5,20 @@ and when. One section per feature: what it is, why now, where it goes, and the c
 it's done.
 
 Ordering rule: **anything a real feed needs before anything a service needs.** The pipeline is
-correct and fast on a demo feed; it cannot yet read a feed that is gzipped, latin-1, on disk, or
-behind a header. Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is
+correct and fast on a demo feed; it cannot yet read a feed that is gzipped, latin-1, or behind a
+header. Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is
 asking for it yet.
 
 ## State at HEAD (verified, not remembered)
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 147 tests green |
+| `run()` pipeline, batching, metrics, issue reporting | done, 154 tests green |
 | CSV + XML parsers, no deps | done |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — no headers, no auth. One round trip: `open()` returns its own stat |
+| `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
-| `@gristmill/adapter-file` | does not exist — the empty husk was deleted, feature 1 creates it |
 | Encoding, decompression, resume, S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
@@ -27,8 +27,9 @@ Two corrections worth recording, because both were believed otherwise:
   ([pipeline.ts:104](../packages/core/src/pipeline.ts#L104)), so the `SourceReader` range parameter,
   `SourceStat.acceptsRanges` and `RangeUnsupported` are a port with no caller. Resume is not
   half-built; it is unbuilt.
-- The encoding / `decompress` / `adapter-file` work described in an earlier session **is not in
-  this tree**. No commit, no stash, no recoverable blob. It gets rebuilt from scratch below.
+- The encoding / `decompress` / file-source work described in an earlier session **was not in this
+  tree**. No commit, no stash, no recoverable blob. The file source has since been rebuilt from
+  scratch (feature 1); the other two are still below.
 
 ---
 
@@ -38,22 +39,19 @@ Sized against 16 real affiliate providers (Awin, Bol, Rakuten, TradeTracker, Par
 Skimlinks, Google Merchant). The parsers already handle every one of their XML/CSV *shapes*. Every
 remaining failure is transport or decode.
 
-### 1. File `SourceReader`
+### 1. File `SourceReader` — **done**
 
-`Readable.toWeb(createReadStream(path))`, `stat()` from `fs.stat` with `acceptsRanges: true`,
-`open(range)` as `createReadStream(path, { start, end })` returning `{ stream, stat }` — one
-`fs.stat` serves both methods. Ranges come free, which makes this the cheapest place to build and
-test feature 5.
+`packages/sources/src/file.ts`. `example:file` imports 250k rows off `/tmp`, and a ranged open
+splices back into the whole file byte for byte.
 
-A file has no etag. Use `size:mtimeMs`, or `SourceChanged` can never fire and a resume happily
-splices two different files.
+Two things the plan did not say, both found while building it:
 
-- **Where:** `packages/adapter-file/src/file-source.ts` — new package, `package.json` included.
-- **Why now:** every other feature wants a source that doesn't need a server. Bench and tests
-  currently spin up HTTP to read bytes.
-- **Done when:** `example:csv` runs against a local path, and a ranged open returns exactly the
-  requested bytes.
-- **Size:** ~40 lines.
+- **A range starting past the end has to throw.** `createReadStream` answers it with an empty
+  stream, and a resume that reads zero bytes looks exactly like a feed that finished.
+- **`@gristmill/adapter-file` was never created.** The split that matters is dependency weight,
+  not adapter count: `fetch` and `node:fs` are both already there, so `adapter-fetch` became
+  `@gristmill/sources` and holds both. S3 still gets its own package — nobody should install the
+  AWS SDK to read a file.
 
 ### 2. `encoding` on the parsers
 
@@ -93,7 +91,7 @@ and 429/503 to a retryable error rather than a bare `Error`.
 The 405 fallback got cheaper and less urgent: `open()` returns its own stat, so an import never
 issues a HEAD at all. Only `stat()` does, and its caller is the not-yet-built cron poller.
 
-- **Where:** [http-source.ts](../packages/adapter-fetch/src/http-source.ts) — its three `ponytail:`
+- **Where:** [http.ts](../packages/sources/src/http.ts) — its three `ponytail:`
   comments are exactly this list.
 - **Done when:** the fixture server can be told to 405 a HEAD and 429 a GET, and `stat()`/`open()`
   do the right thing on both.
@@ -192,5 +190,5 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 
 ## Suggested order
 
-1 → 2 → 3 → 4 ship independently and make the thing usable against real feeds. 5 → 6 make it
+2 → 3 → 4 ship independently and make the thing usable against real feeds. 5 → 6 make it
 survivable at 40 GB. Stop there until something upstream needs 7 → 11.

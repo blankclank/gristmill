@@ -6,7 +6,7 @@
 // bursty: one that keeps up never exposes this, which is why every parser
 // measurement in memory.ts reads clean, and why no test in the suite covers it.
 
-import { httpSource } from "@gristmill/adapter-fetch";
+import { httpSource } from "@gristmill/sources";
 
 const [, , url] = process.argv;
 /** Well under what the fixture delivers over loopback (~90 MB/s). */

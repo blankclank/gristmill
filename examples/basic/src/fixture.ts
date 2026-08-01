@@ -1,11 +1,13 @@
-// The fake feed server: how to start one, and the URLs it answers. Nothing here
-// is part of the lesson — it exists so the examples have gigabytes to read
-// without checking gigabytes into git. See product.ts for the lesson.
+// The fake feed: the server, the URLs it answers, and how to land one on disk.
+// None of it is the lesson — product.ts is.
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { feed, parseFields } from "@gristmill/fixtures";
 
 /**
  * Runs the fixture feed server in a child process.
@@ -65,6 +67,12 @@ const FIELDS =
 
 export const csvFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&fields=${FIELDS}`;
+
+/** The same feed as `csvFeed`, written to disk instead of served. */
+export async function csvFile(path: string, rows: number): Promise<string> {
+  await writeFile(path, Readable.fromWeb(feed({ rows, bad: BAD, schema: parseFields(FIELDS) })));
+  return path;
+}
 
 /**
  * Everything CSV cannot express: a nested <shipping> group, a repeated image

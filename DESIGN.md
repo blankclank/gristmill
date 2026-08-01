@@ -162,8 +162,8 @@ wired into the pipeline.
 | Port | Adapter | Built? |
 |---|---|---|
 | `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 74 lines | yes |
+| `SourceReader` (file) | `Readable.toWeb(createReadStream(p))`, and ranges come free | yes |
 | `SourceReader` (s3) | `@aws-sdk/client-s3` + `Range` header | no |
-| `SourceReader` (file) | `Readable.toWeb(createReadStream(p))` | no |
 | `JobIngress` (kafka) | `kafkajs` or `confluent-kafka-javascript` | no |
 | `JobIngress` (queue) | `ioredis` / BullMQ | no |
 | `Store.upsertBatch` | `node:sqlite`, or `better-sqlite3` | example only |
@@ -172,6 +172,10 @@ wired into the pipeline.
 | `Hasher` | `node:crypto`, or a 53-bit non-crypto hash where a collision costs a missed update | example only |
 
 Everything crossing a port boundary is a **Web Stream**, so the seam is free.
+
+Both built adapters live in `@gristmill/sources`, because the split that matters is dependency
+weight, not adapter count: neither has one, and `fetch` and `node:fs` are both already there. S3
+gets its own package when it lands — nobody should install the AWS SDK to read a file.
 
 Two notes that actually bite:
 

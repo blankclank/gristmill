@@ -18,7 +18,7 @@
     "arktype": "^2.2.3",
     "zod": "^4.4.3",
     "@gristmill/parsers": "workspace:*",
-    "@gristmill/adapter-fetch": "workspace:*"
+    "@gristmill/sources": "workspace:*"
   },
   "devDependencies": {
     "csv-parse": "^7.0.1",
