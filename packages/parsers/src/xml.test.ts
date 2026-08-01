@@ -187,6 +187,24 @@ test("a token that never ends is dropped rather than buffered forever", async ()
   await assert.rejects(collect(xmlRows(forever(`<f><item>`, "<a>"))), /nested deeper/);
 });
 
+test("maxTokenChars moves the boundary a text node is allowed to reach", async () => {
+  const doc = (chars: number) => `<f><item><a>${"x".repeat(chars)}</a></item></f>`;
+  await assert.rejects(parse(doc(5_000_000)), /no token boundary in 4000000/);
+  sameShape(await parse(doc(5_000_000), { maxTokenChars: 8_000_000 }), [{ a: "x".repeat(5_000_000) }]);
+  await assert.rejects(parse(doc(20_000), { maxTokenChars: 10_000 }), /no token boundary in 10000/);
+});
+
+test("a maxTokenChars that would disable the bound is refused, not honoured", async () => {
+  // `buf.length > NaN` is false forever: the feed would grow until the heap dies.
+  for (const maxTokenChars of [NaN, 0, -1]) {
+    assert.throws(
+      () => xmlRows(chunked("<f><item><a>1</a></item></f>", 64), { maxTokenChars }),
+      /maxTokenChars must be at least 1/,
+      `maxTokenChars: ${maxTokenChars}`,
+    );
+  }
+});
+
 test("malformed XML fails the run rather than truncating it", async () => {
   // One row per feed: the parser dies on the first corruption, so `from` picks which one.
   for (let from = 0; from <= 14; from++) {

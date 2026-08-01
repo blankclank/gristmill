@@ -10,6 +10,8 @@ export type XmlOptions = {
   stripPrefix?: boolean;
   /** Any TextDecoder label. Default utf-8; `<?xml encoding=?>` is never consulted. */
   encoding?: string;
+  /** Fail past one token this long. Default 4M. A token, not a row: only a text node grows a clean feed. */
+  maxTokenChars?: number;
 };
 
 type Frame = { name: string; node: XmlNode | null; text: string };
@@ -79,7 +81,6 @@ function decodeEntities(s: string): string {
   return at === 0 ? s : out + s.slice(at);
 }
 
-/** ponytail: a constant until a feed legitimately exceeds it, then an option. */
 const MAX_TOKEN_CHARS = 4_000_000;
 
 /** Without it `<a><a><a>…` grows a frame per element for as long as the bytes last. */
@@ -91,6 +92,11 @@ export function xmlRows(
   opts: XmlOptions = {},
 ): ReadableStream<XmlNode> {
   const strip = opts.stripPrefix ?? true;
+  // Rejected, not defaulted: `NaN > x` is false, so a bad value silently removes the bound.
+  const maxTokenChars = opts.maxTokenChars ?? MAX_TOKEN_CHARS;
+  if (!(maxTokenChars >= 1)) {
+    throw new Error(`maxTokenChars must be at least 1, got: ${maxTokenChars}`);
+  }
   const keys = new Map<string, string>();
   const key = (n: string): string => {
     let k = keys.get(n);
@@ -350,8 +356,8 @@ export function xmlRows(
           buf = buf.slice(used);
           consumed += used;
         }
-        if (buf.length > MAX_TOKEN_CHARS) {
-          fail(`no token boundary in ${MAX_TOKEN_CHARS} characters`, 0);
+        if (buf.length > maxTokenChars) {
+          fail(`no token boundary in ${maxTokenChars} characters`, 0);
         }
       },
       flush: () => {
