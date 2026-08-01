@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Decompress } from "./decompress.ts";
-import { run } from "./pipeline.ts";
+import { run, type Ctx } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
 
 // core has no adapters and no fixtures — an in-memory source keeps it that way.
@@ -294,6 +294,58 @@ test("an interrupted run resumes from its checkpoint, losing and repeating no ro
 
   assert.deepEqual(got, rowsText(50).split("\n"));
   assert.equal(report.rows, 30);
+});
+
+test("the sink gets the etag its checkpoint belongs to", async () => {
+  // A crashing run never returns a RunReport, and that is the run whose
+  // checkpoint matters — so both halves have to reach the sink.
+  let seen: { rows: number; etag?: string } | undefined;
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(50)),
+      ref,
+      parse: lines,
+      batchSize: 10,
+      quiet: true,
+      sink(_batch, ctx) {
+        seen = { rows: ctx.rowsRead, etag: ctx.source.etag };
+        throw new Error("crash");
+      },
+    }),
+    /crash/,
+  );
+  assert.deepEqual(seen, { rows: 10, etag: 'W/"mem"' });
+});
+
+test("each batch gets its own ctx, so a deferred read cannot see a later one", async () => {
+  // One mutated ctx would have every stashed reference reporting the last
+  // batch's number — a checkpoint ahead of the rows actually written.
+  const stashed: Ctx[] = [];
+  await run({
+    source: memorySource(rowsText(30)),
+    ref,
+    parse: lines,
+    batchSize: 10,
+    quiet: true,
+    sink: (_batch, ctx) => void stashed.push(ctx),
+  });
+  assert.deepEqual(stashed.map((c) => c.rowsRead), [10, 20, 30]);
+});
+
+test("a resumed run says how many rows it skipped", async () => {
+  // `rows` counts what reached the sink and `bytes` counts the whole read, so
+  // without this the report has no way to say why they disagree.
+  const report = await run({
+    source: memorySource(rowsText(50)),
+    ref,
+    parse: lines,
+    startRow: 20,
+    quiet: true,
+    sink: () => {},
+  });
+  assert.equal(report.rows, 30);
+  assert.equal(report.counts.rowsSkipped, 20);
+  assert.equal(report.bytes, new TextEncoder().encode(rowsText(50)).byteLength);
 });
 
 test("a checkpoint counts rows read, not rows kept", async () => {

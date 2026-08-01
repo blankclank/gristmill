@@ -105,6 +105,31 @@ test("open: etag mismatch is refused, match is served", async () => {
   assert.equal((await drain(await src.open({ ...ref, etag }))).byteLength, 1000);
 });
 
+test("open: a weak etag is still a guard, without asking for a 412", async () => {
+  // RFC 9110 13.1.1 makes If-Match a strong comparison, so sending a weak tag
+  // asks a compliant origin to refuse every time — and nginx weakens etags on
+  // gzip, so the feeds most worth resuming are exactly the ones carrying one.
+  // Sending it is what breaks; comparing the response ourselves is what works.
+  const ref = { uri: uri("bytes=1000&etag=weak") } as const;
+  const { etag } = await src.stat(ref);
+  assert.ok(etag?.startsWith('W/'), `fixture served a strong etag: ${etag}`);
+
+  // The matching case would 412 if we had pinned it in the header.
+  assert.equal((await drain(await src.open({ ...ref, etag }))).byteLength, 1000);
+  // And a stale one is still caught, by the response rather than the server.
+  await assert.rejects(src.open({ ...ref, etag: 'W/"stale"' }), SourceChanged);
+});
+
+test("open: the fixture refuses a weak If-Match, the way a real origin does", async () => {
+  // Guards the guard: if the fixture ever went back to string equality, the
+  // test above would pass for the wrong reason.
+  const res = await fetch(uri("bytes=1000&etag=weak"), {
+    headers: { "if-match": (await src.stat({ uri: uri("bytes=1000&etag=weak") })).etag! },
+  });
+  assert.equal(res.status, 412);
+  await res.body?.cancel();
+});
+
 test("open: server error surfaces", async () => {
   await assert.rejects(src.open({ uri: uri("status=503") }), /503/);
 });

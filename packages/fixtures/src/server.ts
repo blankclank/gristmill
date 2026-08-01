@@ -44,6 +44,9 @@ GET /                       this help
                               handed compressed bytes to decompress itself
   gzip=transport              content-encoding: gzip instead, which fetch undoes
                               before the caller sees a byte
+  etag=weak                   serve W/"..." instead of a strong tag. If-Match uses
+                              strong comparison, so a weak one can never match and
+                              every conditional GET gets a 412
   status=500                  force an HTTP status, empty body
 
 Same params always produce byte-identical output (except throttling/timing).
@@ -129,13 +132,17 @@ export function handle(req: Request): Response {
     "cache-control": "no-store",
     // Same params always produce the same bytes, so this validator is honest.
     // A digest per request costs nothing; the feed itself is the expensive part.
-    etag: `W/"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
+    etag: `${q.get("etag") === "weak" ? "W/" : ""}"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
   });
 
   // Resume pins the etag so it can't splice two different objects together.
+  // Strong comparison, per RFC 9110 13.1.1: a weak tag never matches, which is
+  // what makes `etag=weak` a server no If-Match can ever satisfy.
   const ifMatch = req.headers.get("if-match");
-  if (ifMatch && ifMatch !== "*" && !ifMatch.split(",").some((t) => t.trim() === headers.get("etag"))) {
-    return new Response("etag mismatch", { status: 412 });
+  if (ifMatch && ifMatch !== "*") {
+    const etag = headers.get("etag")!;
+    const matched = !etag.startsWith("W/") && ifMatch.split(",").some((t) => t.trim() === etag);
+    if (!matched) return new Response("etag mismatch", { status: 412 });
   }
 
   // Range needs a known total length. Only `bytes` gives one without generating

@@ -3,9 +3,10 @@
 //
 //   pnpm example:resume
 //
-// The checkpoint is `ctx.rowsRead`, kept in a local. Where it belongs in a real
-// importer is the same transaction as the batch — commit it separately and a
-// crash between the two makes the resume skip rows nobody wrote.
+// A checkpoint is both halves of `{ rowsRead, source.etag }`, and the sink has
+// both — so a real importer writes them in the same transaction as the batch.
+// Kept in a local here. Nothing stats the feed first: the etag arrives with the
+// body that produced the rows, which is the only version it can honestly pin.
 
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
@@ -19,18 +20,16 @@ const FAIL_AT = 100_000;
 using fixture = await startFixture();
 const uri = csvFeed(fixture.origin, ROWS);
 
-// The one thing `stat()` is for. Pinning it makes `run` send if-match, so a feed
-// that changed between the two passes fails rather than splicing.
-const { etag } = await httpSource().stat({ uri });
+type Checkpoint = { rows: number; etag?: string };
 
-let checkpoint = 0;
+let checkpoint: Checkpoint = { rows: 0 };
 let kept = 0;
 
-const importFrom = (startRow: number, failAt = Infinity) =>
+const importFrom = (from: Checkpoint, failAt = Infinity) =>
   run({
     source: httpSource(),
-    ref: { uri, etag },
-    startRow,
+    ref: { uri, etag: from.etag },
+    startRow: from.rows,
 
     parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
     normalize: csvProduct,
@@ -39,14 +38,14 @@ const importFrom = (startRow: number, failAt = Infinity) =>
     sink(batch, ctx) {
       if (ctx.rowsRead > failAt) throw new Error(`sink died at row ${ctx.rowsRead}`);
       kept += batch.length;
-      checkpoint = ctx.rowsRead;
+      checkpoint = { rows: ctx.rowsRead, etag: ctx.source.etag };
     },
   });
 
 try {
-  await importFrom(0, FAIL_AT);
+  await importFrom({ rows: 0 }, FAIL_AT);
 } catch {
-  console.log(`\ndied at row ${checkpoint.toLocaleString()}, resuming there\n`);
+  console.log(`\ndied at row ${checkpoint.rows.toLocaleString()}, resuming there\n`);
 }
 
 // Read before the second pass overwrites it.
@@ -56,10 +55,10 @@ const report = await importFrom(resumedFrom);
 // Off by -n and the resume replays n rows; off by +n and it skips them. Either
 // way this sum stops being ROWS, which is why counting is enough and no set of
 // seen ids is needed.
-const read = resumedFrom + report.rows;
+const read = resumedFrom.rows + report.rows;
 console.log(
   read === ROWS
-    ? `\n${resumedFrom.toLocaleString()} + ${report.rows.toLocaleString()} = ${ROWS.toLocaleString()} rows,` +
+    ? `\n${resumedFrom.rows.toLocaleString()} + ${report.rows.toLocaleString()} = ${ROWS.toLocaleString()} rows,` +
         ` each read once — ${kept.toLocaleString()} kept`
     : `\n${read.toLocaleString()} rows read against a feed of ${ROWS.toLocaleString()}:` +
         ` the resume ${read > ROWS ? "replayed" : "skipped"} ${Math.abs(read - ROWS)}`,

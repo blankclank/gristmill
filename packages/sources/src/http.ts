@@ -61,8 +61,10 @@ export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
     async open(ref, range): Promise<SourceOpen> {
       const headers = new Headers(opts.headers);
       if (range) headers.set("range", `bytes=${range.start}-${range.end ?? ""}`);
-      // Pin the object version so a resume can't splice two different files.
-      if (ref.etag) headers.set("if-match", ref.etag);
+      // Only a strong tag. RFC 9110 13.1.1 makes If-Match a strong comparison,
+      // so sending a weak one asks every compliant origin for a 412 — and nginx
+      // weakens etags on gzip, so the feeds most worth resuming carry one.
+      if (ref.etag && !ref.etag.startsWith("W/")) headers.set("if-match", ref.etag);
 
       const res = await fetch(ref.uri, { headers });
 
@@ -75,7 +77,15 @@ export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
       // Handed over as fetch produced it: capping the read is core's job, since
       // every source has the problem. See `chunkBytes`.
       if (!res.body) throw new Error(`GET ${ref.uri} -> no body`);
-      return { stream: res.body, stat: statOf(res) };
+
+      const stat = statOf(res);
+      // The guard that works whatever the server does with If-Match, weak tags
+      // included. The response already carries the etag, so it costs nothing.
+      if (ref.etag !== undefined && stat.etag !== undefined && stat.etag !== ref.etag) {
+        await res.body.cancel();
+        throw new SourceChanged(ref.uri);
+      }
+      return { stream: res.body, stat };
     },
   };
 }

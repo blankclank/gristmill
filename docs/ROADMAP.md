@@ -217,6 +217,28 @@ its complexity — which is the S3 case, so decide it with feature 6 rather than
 - **gzip resumes fine**, contrary to what this said when the plan was byte-based. Nothing seeks.
 - **Size:** 12 lines in `run()`, none anywhere else. No parser change, no source change.
 
+Four things a review of the shipped feature turned up, all now fixed:
+
+- **A checkpoint is two halves and only one reached the sink.** `ctx.rowsRead` was there; the etag
+  it belongs to was only in `RunReport` — and a crashing run never returns one, which is the run
+  whose checkpoint matters. `ctx.source` carries the stat now, so both go into one transaction.
+  The example had been working around it with a pre-flight `stat()`, which is the stat-then-get
+  race `run()` argues against in its own comment.
+- **Pinning a weak etag asked every compliant origin for a 412.** RFC 9110 13.1.1 makes `If-Match`
+  a strong comparison, so `W/"..."` can never match — and nginx weakens etags on gzip, so the feeds
+  most worth resuming are the ones carrying one. `httpSource` now sends `If-Match` only for a
+  strong tag and always compares the etag on the response, which is a guard no server can get
+  wrong. The old behaviour passed its test only because the fixture compared by string equality;
+  the fixture does strong comparison now and `etag=weak` makes the refusing server reachable.
+- **`rows` and `bytes` measure different spans on a resume** — 1000-row feed resumed at 900 reported
+  `rows=100, bytes=7889`, the whole file, because the re-read prefix is counted. Both are honest
+  alone and misleading together, so `counts.rowsSkipped` now names the difference.
+- **One mutated `Ctx` meant a deferred read saw a later batch's number** — a checkpoint ahead of the
+  rows actually written. It is allocated per batch now, one object per 1000 rows.
+
+Left alone: `startRow: 1.5` is accepted and skips 2. Only reachable from a corrupted checkpoint,
+and `chunkBytes` is lax in exactly the same way.
+
 ### 6. S3 `SourceReader`
 
 `@aws-sdk/client-s3`, `HeadObject` for `stat()`, `GetObject` with a `Range` header for `open()`.

@@ -5,16 +5,18 @@ import { createMetrics, logReport, type Report } from "./metrics.ts";
 import type { SourceReader, SourceRef, SourceStat } from "./ports.ts";
 import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
 
-/** Handed to parse and sink so their tallies land in the returned Report. */
+/** Handed to parse and sink. A fresh one per batch, so an async sink cannot read a later batch's numbers. */
 export type Ctx = {
   count: (name: string, n?: number) => void;
   log: Logger;
   /**
    * The checkpoint: rows parsed through the end of this batch, across resumes.
-   * Store it with the batch, hand it back as `startRow`. Only set in `sink`,
-   * and not something the sink can count — rejected rows never reach it.
+   * Hand it back as `startRow`. Rejected rows never reach the sink, so the sink
+   * cannot count this itself. Still `startRow` in `parse`.
    */
   rowsRead: number;
+  /** The etag `rowsRead` belongs to. A crashing run returns no `RunReport`, and that is the run that needs it. */
+  source: SourceStat;
 };
 
 export type RunReport = Report & { issues: IssueSummary; source: SourceStat };
@@ -42,12 +44,17 @@ type Common<Raw> = {
   chunkBytes?: number;
   /**
    * Resume: drop this many parsed rows before the sink. Take it from
-   * `ctx.rowsRead` and pin `ref.etag` alongside it.
+   * `ctx.rowsRead`, with `ctx.source.etag` as `ref.etag`.
+   *
+   * Safe to under-estimate and fatal to over-estimate — a stale checkpoint
+   * replays rows, a leading one skips them. So the sink must either commit
+   * `rowsRead` in the same transaction as the batch, or tolerate replay. A
+   * sink that is neither transactional nor idempotent cannot use this.
    *
    * By row, not by byte offset — a byte offset needs a per-format resync and a
    * seek index gzip has not got, so it would work on three of the source/format
    * pairs we ship. The prefix is re-read and re-parsed; normalize, validate and
-   * the sink are what it skips.
+   * the sink are what it skips. Roadmap feature 5 has the measurements.
    */
   startRow?: number;
   /**
@@ -136,7 +143,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? (opts.quiet ? noopLogger : createLogger())).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
-  const ctx: Ctx = { count: (name, n) => metrics.count(name, n), log, rowsRead: startRow };
+  const count = (name: string, n?: number) => metrics.count(name, n);
   const issues = emptyIssues();
 
   // A signal already aborted opens nothing: no socket, no report.
@@ -257,8 +264,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     }
 
     const sinkAt = metrics.now();
-    ctx.rowsRead = startRow + rowsSeen + batch.length;
-    await sink(rows, ctx);
+    await sink(rows, { count, log, source: stat, rowsRead: startRow + rowsSeen + batch.length });
     const sinkMs = metrics.now() - sinkAt;
     metrics.record("sink", sinkMs);
 
@@ -302,7 +308,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     // else straight through, which costs one read and removes an option nobody
     // could set correctly without already knowing what the provider shipped.
     const input = await decompressed(counted, decompress);
-    reader = parse(input, ctx).getReader();
+    reader = parse(input, { count, log, source: stat, rowsRead: startRow }).getReader();
     for (;;) {
       const { done, value } = await reader.read();
       // Before `done`: that is what a cancelled read reports, and it is
@@ -326,6 +332,9 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
         `resume at row ${startRow}, but the feed ended after ${startRow - toSkip} rows`,
       );
     }
+    // `rows` counts what reached the sink and `bytes` counts the whole read,
+    // so on a resume the two describe different spans. This is the difference.
+    if (startRow > 0) metrics.count("rowsSkipped", startRow);
   } catch (err) {
     await reader?.cancel().catch(() => {});
     // A run someone stopped is not a broken feed.
