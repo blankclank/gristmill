@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Which CSV and XML parser, and is writing our own worth it? Measured in 64 KB
+// Which parser per format, and is writing our own worth it? Measured in 64 KB
 // chunks, the way the pipeline reads. DESIGN.md has the results.
 //
 // Streaming parsers only — PapaParse and csv-simple-parser buffer the whole
@@ -21,7 +21,7 @@ import { Parser as HtmlParser } from "htmlparser2";
 // Ships no types. Kept in the table as a documented rejection, not a candidate.
 // @ts-expect-error -- no declaration file
 import Saxophone from "saxophone";
-import { csvRows, jsonRows, xmlRows } from "@gristmill/parsers";
+import { csvRows, jsonRows, jsonlRows, xmlRows } from "@gristmill/parsers";
 import { feed } from "@gristmill/fixtures";
 
 const ROWS = 200_000;
@@ -37,6 +37,7 @@ const bytesOf = async (s: ReadableStream<Uint8Array>) => new Uint8Array(await ne
 let csvBytes!: Uint8Array;
 let xmlBytes!: Uint8Array;
 let jsonBytes!: Uint8Array;
+let jsonlBytes!: Uint8Array;
 const decoder = new TextDecoder();
 
 function* chunks(bytes: Uint8Array): Generator<Uint8Array> {
@@ -230,6 +231,25 @@ const jsonCandidates: Candidate[] = [
   },
 ];
 
+// No library entry: `stream-json`'s jsonl parser is the same tokeniser priced in
+// the JSON table, and nothing else streams newline-delimited JSON without
+// buffering. The baseline is the whole argument here anyway.
+const jsonlCandidates: Candidate[] = [
+  { name: "ours (shipping)", run: () => countOurs(jsonlRows(bytesStream(jsonlBytes))) },
+
+  {
+    // Not a candidate: buffers the document. Here to price streaming against
+    // the same work done with the file already in memory.
+    name: "split + JSON.parse, buffered",
+    run: () =>
+      decoder
+        .decode(jsonlBytes)
+        .split("\n")
+        .filter((l) => l !== "")
+        .filter((l) => (JSON.parse(l) as { id?: unknown }).id).length,
+  },
+];
+
 async function measure(c: Candidate): Promise<{ ms: number; rows: number }> {
   const t = performance.now();
   const rows = await c.run();
@@ -269,11 +289,14 @@ async function table(title: string, mb: number, candidates: Candidate[]) {
   if (counts.size !== 1) console.log(`\nWARNING: parsers disagree on the row count: ${[...counts].join(", ")}`);
 }
 
-// `pnpm bench:parsers` runs all three; `pnpm bench:parsers json xml` runs those.
+// `pnpm bench:parsers` runs every table; `pnpm bench:parsers json xml` runs those.
 const only = process.argv.slice(2).map((s) => s.toLowerCase());
 const asked = (name: string) => only.length === 0 || only.includes(name);
-const unknown = only.filter((n) => !["csv", "xml", "json"].includes(n));
-if (unknown.length) throw new Error(`unknown format: ${unknown.join(", ")}. Pick from csv, xml, json.`);
+const FORMATS = ["csv", "xml", "json", "jsonl"];
+const unknown = only.filter((n) => !FORMATS.includes(n));
+if (unknown.length) {
+  throw new Error(`unknown format: ${unknown.join(", ")}. Pick from ${FORMATS.join(", ")}.`);
+}
 
 console.log(`Node ${process.version} (V8), ${CHUNK / 1024} KB chunks`);
 
@@ -289,4 +312,8 @@ if (asked("xml")) {
 if (asked("json")) {
   jsonBytes = await bytesOf(feed({ rows: ROWS, format: "json" }));
   await table("JSON", jsonBytes.byteLength / 1e6, jsonCandidates);
+}
+if (asked("jsonl")) {
+  jsonlBytes = await bytesOf(feed({ rows: ROWS, format: "jsonl" }));
+  await table("JSONL", jsonlBytes.byteLength / 1e6, jsonlCandidates);
 }

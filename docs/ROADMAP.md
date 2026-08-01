@@ -16,15 +16,15 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 196 tests green — gzip unzips itself, and `RunReport` carries the source stat |
-| CSV + XML + JSON parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
+| `run()` pipeline, batching, metrics, issue reporting | done, 209 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| CSV + XML + JSON + JSONL parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
 | S3, ingress, events | not started |
-| JSONL | deferred, deliberately — feature 9 has no caller and never had one |
+| JSONL | done, and still with no caller — feature 9 has the entry, including what it cannot detect |
 
 Two corrections worth recording, because both were believed otherwise:
 
@@ -232,18 +232,48 @@ alongside it, or at-least-once delivery imports the same feed twice.
 A redelivered job restarts from zero — `run()` reads a feed whole or not at all, so the dedupe
 table is the only thing standing between at-least-once delivery and a doubled import.
 
-### 9. JSONL parser — **not until a feed sends one**
+### 9. JSONL parser — **done, and still with no caller**
 
-The count that put this on the roadmap was wrong: the JSON providers ship a wrapped array, which
-feature 5 now reads. Not one of the 16 sends newline-delimited JSON.
+`packages/parsers/src/jsonl.ts`. `jsonlRows(bytes, opts)` — no `path`, no array, no depth: buffer,
+split on `"\n"`, `JSON.parse` each line, with CSV's `maxRowChars` and `onSkip` policy and
+`jsonRows`' `JsonRow` type. 30 lines, as the estimate said, and it shares no code with `jsonRows`.
 
-It stays cheap whenever it is wanted — ~30 lines, and it shares nothing with `jsonRows`, since
-there is no array and no depth to track. A raw newline inside a JSON string is illegal, so
-`split("\n")` is safe rather than lucky; the rest is `JSON.parse` per line with CSV's
-`maxRowChars` and `onSkip` policy. A sketch measured 686k rows/s.
+**The rule this file states three times was overruled deliberately, not forgotten.** Not one of
+the 16 providers sends newline-delimited JSON. What makes it a different case from
+`RangeUnsupported` is that a parser is not a port: it has no second implementation to guess at and
+no interface anyone has to fit, and `run({ parse })` already takes any function of this shape. It
+was built because it was asked for, at a size where being wrong costs 30 lines. `IngestJob.format`
+lists `"jsonl"` again — which reverses the note in feature 5, and is still not a caller.
 
-Building it now would be the mistake this file has recorded three times: a port with no caller.
-`IngestJob.format` listing `"jsonl"` is not a caller — and it now reads `"json"` instead.
+Four things the plan did not say:
+
+- **A truncated download is undetectable, and the parser accepts it.** This was the open decision
+  and it is the format's real defect: JSONL has no envelope, so every prefix ending at a line
+  boundary is itself a valid document. A cut mid-line calls `onSkip`; a cut *on* a newline is an
+  ordinary short success. Demanding a trailing newline does not fix it — it rejects the feeds that
+  legitimately omit one and still reads a boundary-aligned cut as complete — so the weaker rule
+  stands: no trailing newline still ends in a row. **But "JSONL is the weak one" is wrong.** CSV
+  has the identical hole and answers worse: a truncated CSV row is padded to the header and
+  emitted as a row, silently, with no `onSkip` at all. XML and JSON catch truncation only because
+  each has a closing token to miss. The check that covers all four is above the parser — bytes
+  read against `SourceStat.size`, both already on `RunReport` since 4b. Nothing calls it today.
+- **It is already at its ceiling, which `jsonRows` is not.** Measured: 667k rows/s against 648k
+  for buffering the whole file and splitting it in memory — a 3% spread, i.e. nothing. `jsonRows`
+  reaches 60% of `JSON.parse` over the buffered document and the gap is the envelope walk; here
+  both arms do the identical work, so streaming is free. The sketch's 686k holds (667k best-of-3,
+  in a run where `jsonRows` measured 447k on the same rows). `bench:memory jsonl` is flat: 128.7,
+  129.8 and 137.2 MB across 200k → 1.2M rows.
+- **No library candidate exists to lose to.** `stream-json` ships a JSONL parser and it is the
+  same tokeniser priced at 25x slower in the JSON table; nothing else streams NDJSON without
+  buffering it. When the split is `indexOf("\n")` there is nothing to delegate.
+- **Resync has to drop what it is holding.** `maxRowChars` resyncs at the next newline, which
+  `jsonRows` cannot do — a newline is a real landmark here. The first version kept accumulating
+  the abandoned line while waiting for that newline, so a 5 MB line reported itself five times on
+  the way past. Held bytes of a line already given up on are dead; `drain` now discards them.
+
+**No example, on purpose.** `examples/basic/src/json.ts` would differ by one import and the
+deletion of `path` — the diff those files exist to show is already shown by `example:file` and
+`example:gzip`. A fourth near-identical script proves nothing the parser tests do not.
 
 ### 10. Kafka adapter
 
@@ -281,5 +311,6 @@ import the test rig.
 
 ## Suggested order
 
-Tier 1 is done. 6 is what is left of tier 2. Stop there until something upstream needs
-7 → 11, and take the rest of 4 with whichever of those wants a poller.
+Tier 1 is done, and 9 was taken out of tier 3 early because it was asked for. 6 is what is left of
+tier 2. Stop there until something upstream needs 7, 8, 10 or 11, and take the rest of 4 with
+whichever of those wants a poller.

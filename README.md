@@ -15,7 +15,7 @@ straight at `src/`. Every source and I/O call sits behind a port — `@gristmill
 ```
 packages/
   core/          @gristmill/core          pipeline, ports, batching, validation — ships no `node:` imports
-  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV, XML and JSON, no dependencies
+  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV, XML, JSON and JSONL, no dependencies
   coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
   sources/       @gristmill/sources       the SourceReaders — HTTP over global fetch, and files
   fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
@@ -44,8 +44,8 @@ pnpm example:gzip         # the same feed as a .csv.gz — one option differs
 pnpm example:file         # the same feed off local disk — one import differs
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
 pnpm bench:validators     # Standard Schema implementations
-pnpm bench:parsers        # CSV, XML and JSON parsers, in 64 KB chunks
-pnpm bench:parsers json   # one format only — both benches take csv, xml, json
+pnpm bench:parsers        # CSV, XML, JSON and JSONL parsers, in 64 KB chunks
+pnpm bench:parsers json   # one format only — both benches take csv, xml, json, jsonl
 pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahead behind it
 ```
 

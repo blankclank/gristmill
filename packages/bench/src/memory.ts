@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
-import { csvRows, jsonRows, xmlRows } from "@gristmill/parsers";
+import { csvRows, jsonRows, jsonlRows, xmlRows } from "@gristmill/parsers";
 
 const SIZES = [200_000, 600_000, 1_200_000];
 const CHUNK = 64 * 1024; // what an HTTP body actually hands over
@@ -22,17 +22,19 @@ const THROTTLE = 40_000_000;
 /** Read-ahead sizes, in bytes: that table measures the transport, not the rows. */
 const BYTE_SIZES = [50_000_000, 100_000_000, 200_000_000];
 
-const FORMATS = ["csv", "xml", "json"] as const;
+const FORMATS = ["csv", "xml", "json", "jsonl"] as const;
 type Format = (typeof FORMATS)[number];
 const mb = (n: number) => +(n / 1e6).toFixed(1);
 
-/** The fixture wraps its rows in `{"items":[…]}`; the other two need no options. */
+/** The fixture wraps its JSON rows in `{"items":[…]}`; the others need no options. */
 const parserFor = (format: Format) =>
   format === "csv"
     ? csvRows
     : format === "xml"
       ? xmlRows
-      : (s: ReadableStream<Uint8Array>) => jsonRows(s, { path: "items" });
+      : format === "jsonl"
+        ? jsonlRows
+        : (s: ReadableStream<Uint8Array>) => jsonRows(s, { path: "items" });
 
 /** One measurement, in this process. Invoked as a child; see below. */
 async function measure(format: Format, url: string) {

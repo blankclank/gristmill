@@ -94,7 +94,7 @@ type IngestJob = {
   v: 1;                                    // versioned — envelopes outlive code
   jobId: string;                           // idempotency key
   source: { kind: "s3" | "file" | "http"; uri: string; etag?: string };
-  format: "csv" | "xml" | "json";
+  format: "csv" | "xml" | "json" | "jsonl";
   tenant: string;
   mode: "full" | "delta";
   attempt: number;
@@ -209,7 +209,7 @@ every source has the problem and the budget belongs next to `batchSize`.
 
 ---
 
-## Parsing: all three parsers ended up hand-written
+## Parsing: all four parsers ended up hand-written
 
 Only streaming parsers were considered. PapaParse and csv-simple-parser are the fast ones people
 reach for, both need the whole document in memory, and that fails constraint 1 before throughput
@@ -298,6 +298,47 @@ Rows come out of `JSON.parse`, so `__proto__` needs no defence here: parsing *de
 rather than assigning it, and the prototype is untouched. Spreading a row downstream is what would
 reach the setter. XML needed a null prototype because it builds nodes by assignment.
 
+### JSONL: already cut into pieces, and nothing left to win
+
+```
+JSONL — 200,000 rows, 81 MB. Same run: `ours` on JSON measured 447k, so the
+1.5x is a like-for-like ratio and not two machines.
+
+parser                         rows/s   vs      note
+ours                            667k   1.00x    ships
+split + JSON.parse, buffered    648k   1.03x    buffers the document; not a candidate
+```
+
+**Streaming this format is free, which is the whole result.** `jsonRows` reaches 60% of
+`JSON.parse` over the buffered document; `jsonlRows` *is* its own baseline — buffering the file and
+splitting it in memory measures the same 3% either way. There is no envelope to walk and no nesting
+to track, so both arms do the identical work: find a newline, hand the span to `JSON.parse`. Being
+1.5x faster than `jsonRows` on the same rows is that difference, not a better parser.
+
+No library entry in the table. `stream-json` ships a JSONL parser, and it is the same tokeniser the
+JSON table prices at 25x slower; nothing else streams newline-delimited JSON without buffering it.
+When the split is `indexOf("\n")` there is nothing for a dependency to do.
+
+**A raw newline can only be a separator**, so `split("\n")` is safe rather than lucky. RFC 8259
+forbids unescaped control characters inside strings, so a literal newline between two quotes is a
+syntax error and `JSON.stringify` has no way to emit one — the byte that ends a record cannot
+appear inside one. That is the property the whole parser rests on, and the test asserts both halves
+of it rather than trusting the paragraph.
+
+**And a truncated download is undetectable here. That is accepted, not overlooked.** JSONL has no
+envelope, so every prefix ending at a line boundary is itself a valid document: a feed cut
+mid-line calls `onSkip` and one cut on a newline is an ordinary short success. Requiring a trailing
+newline would not fix it — it rejects the feeds that legitimately omit one, and still reads a cut
+that lands on a boundary as complete. So the rule is deliberately the weaker one: a file that does
+not end in a newline still ends in a row.
+
+This is worth stating precisely, because "JSONL is the weak one" overstates it. **CSV has the same
+hole and answers worse:** a truncated CSV row is padded to the header and emitted as a row, with no
+`onSkip` at all. XML and JSON detect truncation only because each has a closing token to miss. The
+check that covers all four lives above the parser — bytes read against `SourceStat.size`, both of
+which `RunReport` has carried since the source stat landed. Nothing in `run()` compares them today;
+a caller that cares can, and no parser can do it for them.
+
 ### The first conclusion was that XML keeps its dependency. That was wrong.
 
 The argument was that CSV's grammar is delimiters and quotes while XML needs entities, CDATA,
@@ -342,6 +383,7 @@ Each parser exports its own row type, and that type flows to `normalize`, `valid
 | `csvRows` | `Record<string, string>` — flat, every value a string |
 | `xmlRows` | `XmlNode` — nested, attributes included |
 | `jsonRows` | `Record<string, unknown>` — one element of the row array, types as the feed sent them |
+| `jsonlRows` | `JsonRow`, the same type — one line is one element, so there is no second shape |
 
 ```ts
 type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
@@ -545,10 +587,10 @@ nothing.
   bug, not just a perf one. The decoder lives in each parser rather than in the pipeline: it is
   the one transform that turns bytes into text, so hoisting it would change every parser's input
   type to buy one deduplicated line.
-- **Encoding is stated, never sniffed.** `encoding` on `CsvOptions`, `XmlOptions` and `JsonOptions` takes any
-  TextDecoder label. A windows-1252 feed read as UTF-8 does not fail — it corrupts every accented
-  title and says nothing — and a transcoded feed's own `<?xml encoding=?>` is the thing most
-  likely to be lying. The label is a plain `string` because the WHATWG registry aliases everything
+- **Encoding is stated, never sniffed.** `encoding` on `CsvOptions`, `XmlOptions`, `JsonOptions`
+  and `JsonlOptions` takes any TextDecoder label. A windows-1252 feed read as UTF-8 does not fail —
+  it corrupts every accented title and says nothing — and a transcoded feed's own
+  `<?xml encoding=?>` is the thing most likely to be lying. The label is a plain `string` because the WHATWG registry aliases everything
   (`latin1`, `iso-8859-1`, `l1` and `cp1252` are all valid); an unknown one throws `RangeError`
   from the parser call, before a byte is read.
 - **`fatal: true` on the decoder was declined, and it is the one silence left.** A *mis*-stated
@@ -583,8 +625,8 @@ In rough dependency order. Each is a phase, not a sprint.
 2. **`SourceReader` S3 adapter.** `GetObject` is the whole of what `run()` asks for. The port
    already takes a range, and still nothing calls it with one.
 3. **`JobIngress` port and one queue adapter.** Heartbeat, retry, DLQ.
-4. **JSONL parser**, if a feed ever sends one. The JSON providers ship a wrapped array, which
-   `jsonRows` reads; newline-delimited JSON is a different 30 lines with no caller yet.
+4. ~~**JSONL parser**~~ — built. `jsonlRows` is 30 lines that share nothing with `jsonRows`, and
+   still no feed sends one; the roadmap's feature 9 says why it was built anyway.
 5. **Kafka adapter.** Pause/resume, offset commit on completion.
 6. **SSE frontend** as an `EventPublisher` subscriber — not wired into the pipeline, just another
    subscriber. `fixtures/src/serve.ts` is the `node:http` bridge to reuse.
