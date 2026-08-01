@@ -4,7 +4,9 @@ export type JsonOptions = {
   /**
    * Root-level key holding the array of rows. Required unless the document *is*
    * the array — guessing which of several arrays holds the rows turns a decoy
-   * `"errors": []` into a silent zero-row import.
+   * `"errors": []` into a silent zero-row import. One key, never a nested one:
+   * an array under `{"data":{"products":[…]}}` fails the run rather than being
+   * found by a search that could just as well find the wrong array.
    */
   path?: string;
   /**
@@ -233,7 +235,13 @@ export function jsonRows(
         buf += decoder.decode(); // trailing bytes of a split character
         scan(true);
         if (closed) return;
-        if (rowDepth === -1) throw new SyntaxError("no array of rows in the document");
+        if (rowDepth === -1) {
+          throw new SyntaxError(
+            path === undefined
+              ? "no array of rows in the document"
+              : `no array at \`${path}\``,
+          );
+        }
         throw new SyntaxError("unexpected end of input inside the array of rows");
       },
     }),

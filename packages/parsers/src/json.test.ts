@@ -48,7 +48,8 @@ test("path matches a root key, not a decoy inside a string or one nested deeper"
   assert.deepEqual(await parse(quoted, 3, { path: "products" }), [{ id: "real" }]);
 
   const nested = '{"data":{"products":[{"id":"deep"}]}}';
-  await assert.rejects(() => parse(nested, 6, { path: "products" }), /no array of rows/);
+  await assert.rejects(() => parse(nested, 6, { path: "products" }), /no array at `products`/);
+  await assert.rejects(() => parse(nested, 6, { path: "data" }), /no array at `data`/);
 });
 
 test("escaped braces, brackets, quotes and backslashes stay inside their string", async () => {
@@ -96,7 +97,7 @@ test("a scalar, a null and a nested array are not rows", async () => {
 test("a truncated download fails the run, it does not end it quietly", async () => {
   await assert.rejects(() => parse('[{"id":"a"},{"id":"b"', 4), /unexpected end of input/);
   await assert.rejects(() => parse('{"items":[{"id":"a"},', 4, items), /unexpected end of input/);
-  await assert.rejects(() => parse("", 4, items), /no array of rows/);
+  await assert.rejects(() => parse("", 4, items), /no array at `items`/);
 });
 
 test("an element with no boundary cannot buffer the rest of the file", async () => {
