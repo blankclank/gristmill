@@ -196,6 +196,7 @@ test("server: fields and preset params, 400 on nonsense", async () => {
 
   assert.equal(handle(new Request("http://x/feed?fields=id,wat")).status, 400);
   assert.equal(handle(new Request("http://x/feed?preset=nope")).status, 400);
+  assert.equal(handle(new Request("http://x/feed?format=bogus")).status, 400);
   // ns becomes part of every tag, so nonsense is a 400, not a 200 serving
   // `<<bad:item>`.
   assert.equal(handle(new Request("http://x/feed?format=xml&ns=%3Cbad")).status, 400);

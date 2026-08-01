@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { feed, type FeedOptions } from "./stream.ts";
 import { serve } from "./serve.ts";
-import { serializer, FORMATS, type FormatName } from "./formats.ts";
+import { serializer, isFormat, FORMATS } from "./formats.ts";
 import { defaultSchema, isName, isPreset, parseFields, PRESETS } from "./schema.ts";
 import { KIND_NAMES } from "./fields.ts";
 
@@ -82,8 +82,10 @@ function schemaFrom(q: URLSearchParams) {
 }
 
 function options(q: URLSearchParams): FeedOptions {
+  const format = q.get("format") ?? "csv";
+  if (!isFormat(format)) throw new Error(`unknown format: ${format}`);
   return {
-    format: (q.get("format") ?? "csv") as FormatName,
+    format,
     delimiter: q.get("delimiter") ?? undefined,
     schema: schemaFrom(q),
     ns: nsFrom(q),

@@ -101,8 +101,10 @@ export function serializer(
           `  <${tag("item")}><${tag("id")}>${xmlEscape(first(row))}</${tag("id")}><${tag("title")}>dangling\n`,
       };
     }
+    default:
+      throw new Error(`unknown format: ${String(format)}`);
   }
-  throw new Error(`unknown format: ${format}`);
 }
 
 export const FORMATS: FormatName[] = ["csv", "tsv", "psv", "dsv", "jsonl", "json", "xml"];
+export const isFormat = (s: string): s is FormatName => (FORMATS as string[]).includes(s);
