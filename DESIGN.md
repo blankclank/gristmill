@@ -24,8 +24,8 @@ useful part.
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
    batch size, not file size. Everything else follows from this.
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
-   something buffers. Gzip was the one measured exception until the inflater stopped being
-   driven by `pipeThrough` — see [ROADMAP feature 7](docs/ROADMAP.md).
+   something buffers — or, on the gzip path, something allocates faster than it is collected.
+   See [ROADMAP feature 7](docs/ROADMAP.md) for the difference and what is left of it.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
 4. **Source- and sink-swappable.** A feed may live on disk or behind HTTP — object storage
@@ -474,7 +474,17 @@ writer.ready-gated feed            959/959      drains the whole source
 
 The denominators differ because the feeds do — the same rows are 6527 chunks on the wire and 959
 gzipped. The bound is a constant, not a fraction: zlib holds ~64 KB of input, so the read-ahead is
-~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped. [ROADMAP feature 7](docs/ROADMAP.md)
+~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped.
+
+**What that did not fix is worth stating, because the two look alike from the outside.** Peak RSS on
+the gzip path still rises with feed length, and `bench:memory` out to 800 MB says it rises
+*linearly* — ~0.22 MB per MB of feed, which both peak RSS and peak external fit independently. It
+is not a read queue: the JS heap is flat at 13–15 MB and every megabyte of the growth is off-heap
+inflate buffers the consumer has already dropped, which a forced collection reclaims. V8 does not
+hurry to collect them because external memory barely registers as pressure. Bounded read-ahead and
+bounded RSS are separate properties, and this pipeline has the first outright and the second only
+where the collector has a reason to run — which no measurement here gave it, since every run was
+unconstrained. [ROADMAP feature 7](docs/ROADMAP.md)
 has what it used to cost.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
@@ -667,18 +677,24 @@ In rough dependency order. Each is a phase, not a sprint.
 2. ~~**Drive `DecompressionStream` by hand**~~ — done, and it was 35 lines rather than the project
    an earlier deadlocked attempt suggested. A gzipped feed now backpressures like a plain one;
    `bench:decompress` measures it and `pipeline.test.ts` pins it.
-3. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
+3. **Peak RSS on the gzip path.** What driving the inflater by hand did *not* fix, and the only
+   open defect: linear in feed length at ~0.22 MB per MB, all of it off-heap inflate buffers that
+   a forced collection reclaims. "Bounded backpressure" above says why that is a separate property.
+   The next step is the same sweep under a docker memory limit — unconstrained, V8 has no reason to
+   collect, so today's numbers cannot say whether this costs a caller anything at all.
+4. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
    it was built anyway.
-4. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
+5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
    `examples/queue`. The sqlite example never showed it; see "Bounded memory" above.
-5. ~~**`JobIngress`, a Kafka adapter, an SSE frontend**~~ — cut, not deferred. They describe the
+6. ~~**`JobIngress`, a Kafka adapter, an SSE frontend**~~ — cut, not deferred. They describe the
    service a caller builds *around* this library. See "Where the library stops".
-6. ~~**`EventPublisher`, a `WorkerPool`**~~ — cut. `logger` already carries throttled progress and
+7. ~~**`EventPublisher`, a `WorkerPool`**~~ — cut. `logger` already carries throttled progress and
    the caller can replace it wholesale; validation is 5% of a run against the sink's 85%, so there
    is nothing for a worker to win. See "One port, four callbacks".
 
-Which leaves item 1, and it changes no code and no ranking held only by a hair. That is the honest
-state of the design: the feature list and the one defect against it are both closed.
+Which leaves items 1 and 3. That is the honest state of the design: the feature list is closed, the
+defect that bent a hard constraint is closed, and what is left of it is an allocation rate rather
+than a buffer — sized, but not yet measured anywhere it would be made to matter.
 
 ---
 

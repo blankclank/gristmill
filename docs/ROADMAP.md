@@ -234,16 +234,38 @@ The one hole in feature 6, and it predated it. `DecompressionStream` pulls its i
 anyone reads its output, so `pipeThrough` let the source run at full speed behind a stalled sink.
 Two consequences, both measured before the fix:
 
-- **RSS stopped being a horizontal line.** Fixture compressing in a child process, slow sink:
+- **RSS stopped being a horizontal line**, by about +40 MB per doubling of the *compressed* size.
+  **The drain is gone and the climb is not.** `bench:memory`, consumer held to 20 MB/s:
 
-  | wire | plain RSS | wire | gzip RSS |
-  |---|---|---|---|
-  | 170 MB | 269 MB | 24 MB | 224 MB |
-  | 691 MB | 269 MB | 96 MB | 322 MB |
-  | 1386 MB | 269 MB | 386 MB | 426 MB |
+  | feed | plain RSS | plain ext | wire | gzip RSS | gzip ext |
+  |---|---|---|---|---|---|
+  | 50 MB | 144.5 MB | 50.2 MB | 7.3 MB | 148.2 MB | 33.7 MB |
+  | 100 MB | 149.6 MB | 51.3 MB | 14.6 MB | 161.7 MB | 45.4 MB |
+  | 200 MB | 149.9 MB | 53.6 MB | 29.2 MB | 178.0 MB | 64.3 MB |
+  | 400 MB | 154.5 MB | 58.2 MB | 58.2 MB | 238.4 MB | 109.8 MB |
+  | 800 MB | 167.4 MB | 70.8 MB | 115.9 MB | 310.8 MB | 200.7 MB |
 
-  About +40 MB per doubling of the *compressed* size. That table is the old behaviour; it has not
-  been re-run against the fix, because the read-ahead it came from is now a bounded constant.
+  **It is linear in feed length, at ~0.22 MB per MB.** Both gzip columns fit that line
+  independently — external at 0.223 MB/MB over a 21.7 MB floor, residuals inside ±2 MB across a
+  16x sweep; RSS at 0.220 over 139.4, residuals ±11 because peak RSS is noisy run to run and
+  external is not. A fixed cost per doubling would have shown as a flattening curve and does not.
+  The three-row sweep this table replaced stopped at 200 MB, which is exactly where it still looks
+  like one. No comparison against the old +40 MB figure is offered either: that sweep ran a parser
+  and a sink and was indexed by compressed size, so it is a different measurement in the same units.
+
+  **The climb is not read-ahead, and the external column is how that was settled.** The JS heap is
+  flat at 13–15 MB on both paths; all of the growth is off-heap, and a forced collection takes it
+  from 109 MB back to 11–27 MB on a 400 MB feed. So these are inflate buffers the consumer has
+  already dropped, uncollected because external memory exerts little GC pressure — collectable, not
+  retained, and not a queue. Calling `gc()` every 200 chunks barely dents the peak (109.5 → 107.2
+  MB), so allocation outruns collection rather than the collector being merely lazy.
+
+  **What is not known is whether it plateaus under a memory limit**, and that is the difference
+  between a cosmetic peak and a broken constraint. Every run above was unconstrained, where V8 has
+  no reason to collect what is not in its way. If the trend held to the 40 GB feed the README opens
+  with, it would want ~10 GB — which would break constraint 1 rather than bend constraint 2. The
+  queue example already re-measured itself under docker limits; this wants the same treatment
+  before anyone believes either reading.
 - **A failed run still downloaded the rest.** With a sink that throws on the first batch, a plain
   source was cancelled after 0.7% and a gzipped one read 100% — the cancel arrived after the drain
   had already finished it. Not a leaked socket, but the bytes were paid for.
@@ -263,7 +285,7 @@ writer.ready-gated feed            959/959      drains the whole source
 The two denominators differ because the two feeds do: 53.5 MB of rows is 6527 chunks on the wire
 and 959 once gzipped.
 
-Three things worth recording, because two of them cost a session each:
+Four things worth recording, because three of them cost a session each:
 
 - **`writer.ready` is not a gate.** Node's `DecompressionStream` writable never signals
   backpressure, so a feed loop that waits on `writer.ready` drains exactly as hard as
@@ -277,6 +299,10 @@ Three things worth recording, because two of them cost a session each:
   sink costs ~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped. The test
   feed had to grow to match: the old 5 KB one fits entirely inside that buffer, so it reads as
   "drains" under both drivers and proves nothing either way.
+- **Bounded read-ahead did not buy a flat RSS line, and assuming it would was the last mistake in
+  this feature.** The docs said so for a day on the strength of the chunk-count bench, until
+  `bench:memory` was actually re-run. Two properties, two measurements: how much the source is
+  pulled ahead, and how much of what came out is still resident. Only the first was fixed here.
 
 `pipeline.test.ts` pins the fixed behaviour — *"a gzipped source holds the source too, not only a
 plain one"*. Reverted to `pipeThrough` it fails with `first batch cost 165 chunks of 165`.
@@ -290,7 +316,11 @@ described somebody's deployment rather than this library, and the fourth because
 would have added already exists under another name. *Deliberately not doing* has each with its
 reason.
 
-**The feature list is finished**, and so is the one defect that was left against it.
+**The feature list is finished.** One measured defect is left against it: peak RSS on the gzip path
+rises with feed length, linearly, because inflate buffers outrun the collector. Nothing buffers and
+nothing leaks — every byte of it is collectable — but how much of it survives a memory limit is
+unmeasured, and until that run happens this is not a defect anyone should call small. None of it is
+reachable from a test that reads as fast as it can.
 
 ---
 
@@ -347,9 +377,12 @@ Tiers 1 and 2 are done and tier 3 no longer exists. **The library is feature-com
 claims to do** — which is the honest reading once the service tier is gone rather than pending, and
 a smaller claim than the one this file opened with.
 
-Feature 7 closed the last one, and it is worth naming what deferred it for so long: the fix was
-recorded as an unmeasured project on the strength of a single failed attempt. It was 35 lines. A
-deferral that carries no measurement is a guess with a date on it.
+Feature 7 closed the last *feature-shaped* one, and it is worth naming what deferred it for so long:
+the fix was recorded as an unmeasured project on the strength of a single failed attempt. It was 35
+lines. A deferral that carries no measurement is a guess with a date on it — which cuts both ways,
+since the same feature then claimed a flat RSS line for a day before that got measured too.
 
-Everything on this page now waits on somebody asking — the rest of feature 4 lands with
+What is left of it is the gzip path's peak RSS, above, and its next step is a measurement rather
+than a fix: the same sweep under a docker memory limit, which decides whether there is anything to
+fix at all. Nothing else on this page moves before somebody asks — the rest of feature 4 lands with
 whichever caller wants a poller, and the ranges nothing calls stay uncalled until something does.

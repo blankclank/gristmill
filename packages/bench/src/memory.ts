@@ -17,8 +17,11 @@ const CHUNK = 64 * 1024; // what an HTTP body actually hands over
 /** Roughly a fast WAN feed, and slow enough for the page scavenger to keep up. */
 const THROTTLE = 40_000_000;
 
-/** Read-ahead sizes, in bytes: that table measures the transport, not the rows. */
-const BYTE_SIZES = [50_000_000, 100_000_000, 200_000_000];
+/**
+ * Read-ahead sizes, in bytes: that table measures the transport, not the rows. It runs to 800 MB
+ * because the gzip column only looks flat below 200.
+ */
+const BYTE_SIZES = [50_000_000, 100_000_000, 200_000_000, 400_000_000, 800_000_000];
 
 const FORMATS = ["csv", "xml", "json", "jsonl"] as const;
 type Format = (typeof FORMATS)[number];
@@ -143,26 +146,37 @@ if (childFormat && childUrl) {
     }
   }
 
-  // Consumer held under wire speed: measures undici's receive queue.
-  const readAhead = async (bytes: number) => {
+  // Consumer held under wire speed: measures undici's receive queue, and the decompress path.
+  const readAhead = async (bytes: number, gzip = false) => {
     const script = fileURLToPath(new URL("readahead.ts", import.meta.url));
-    const out = await output([script, `${origin}/feed?bytes=${bytes}`]);
+    const out = await output([script, `${origin}/feed?bytes=${bytes}${gzip ? "&gzip=1" : ""}`]);
     if (out.trim() === "") throw new Error(`\`node ${script}\` produced no output`);
-    return JSON.parse(out) as { readMb: number; peakRssMb: number };
+    return JSON.parse(out) as {
+      wireMb: number; readMb: number; peakRssMb: number; peakExternalMb: number;
+    };
   };
 
   // Skipped when a format was named: it parses nothing, so it has no format.
   if (only === undefined) {
     console.log("\nREAD-AHEAD — consumer held to 20 MB/s, source unthrottled\n");
-    console.log("      feed   peak RSS");
+    console.log("      feed   plain RSS   plain ext       wire   gzip RSS   gzip ext");
     for (const bytes of BYTE_SIZES) {
-      const r = await readAhead(bytes);
-      console.log(`${`${mb(bytes)} MB`.padStart(10)}   ${`${r.peakRssMb} MB`.padStart(8)}`);
+      const flat = await readAhead(bytes);
+      const gz = await readAhead(bytes, true);
+      const cell = (r: { peakRssMb: number; peakExternalMb: number }) =>
+        `${`${r.peakRssMb} MB`.padStart(8)}   ${`${r.peakExternalMb} MB`.padStart(8)}`;
+      console.log(
+        `${`${mb(bytes)} MB`.padStart(10)}   ${cell(flat)}   ` +
+          `${`${gz.wireMb} MB`.padStart(8)}   ${cell(gz)}`,
+      );
     }
     console.log(
-      "\nFlat across the sweep, not the absolute number, is the result. No test in\n" +
-        "the suite covers this: one that reads as fast as it can never builds a\n" +
-        "read-ahead queue in the first place.",
+      "\nFlat across the sweep, not the absolute number, is the result. The plain column is.\n" +
+        "The gzip one rises with the feed rather than levelling off, and the external column\n" +
+        "says why: inflate buffers are off-heap, so they are collectable but exert little GC\n" +
+        "pressure. Unconstrained, as here — under a memory limit the collector has a reason to\n" +
+        "run, which is untested. See ROADMAP feature 7. No test in the suite covers any of this:\n" +
+        "one that reads as fast as it can never builds a read-ahead queue in the first place.",
     );
   }
 
