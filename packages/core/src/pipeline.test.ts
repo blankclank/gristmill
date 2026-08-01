@@ -257,6 +257,103 @@ test("row numbers in issues are absolute, not batch-relative", async () => {
   assert.equal(report.issues.sample.at(-1)!.row, 299);
 });
 
+// --- resume ------------------------------------------------------------------
+
+test("an interrupted run resumes from its checkpoint, losing and repeating no rows", async () => {
+  const got: string[] = [];
+  let checkpoint = 0;
+
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(50)),
+      ref,
+      parse: lines,
+      batchSize: 10,
+      quiet: true,
+      sink(batch, ctx) {
+        if (got.length >= 20) throw new Error("crash");
+        got.push(...batch);
+        checkpoint = ctx.rowsRead;
+      },
+    }),
+    /crash/,
+  );
+  assert.equal(checkpoint, 20);
+
+  const report = await run({
+    source: memorySource(rowsText(50)),
+    ref,
+    parse: lines,
+    batchSize: 10,
+    startRow: checkpoint,
+    quiet: true,
+    sink(batch) {
+      got.push(...batch);
+    },
+  });
+
+  assert.deepEqual(got, rowsText(50).split("\n"));
+  assert.equal(report.rows, 30);
+});
+
+test("a checkpoint counts rows read, not rows kept", async () => {
+  // The reason it cannot be summed from batch.length in the sink: half of these
+  // are rejected before they get there, and resuming by rows-kept skips the rest.
+  let last = 0;
+  await run({
+    source: memorySource(rowsText(100)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+    schema: evenNumbers,
+    batchSize: 100,
+    quiet: true,
+    sink(batch, ctx) {
+      assert.equal(batch.length, 50);
+      last = ctx.rowsRead;
+    },
+  });
+  assert.equal(last, 100);
+});
+
+test("issue rows stay absolute across a resume", async () => {
+  const report = await run({
+    source: memorySource(rowsText(300)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+    schema: evenNumbers,
+    batchSize: 100,
+    startRow: 200,
+    quiet: true,
+    sink: () => {},
+  });
+  assert.equal(report.issues.sample[0]!.row, 201);
+});
+
+test("resuming past the end fails instead of reporting a clean finish", async () => {
+  // The file source learned this one the same way: a resume that reads nothing
+  // looks exactly like a feed that finished.
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(5)),
+      ref,
+      parse: lines,
+      startRow: 10,
+      quiet: true,
+      sink: () => {},
+    }),
+    /feed ended after 5 rows/,
+  );
+});
+
+test("a negative startRow is refused, not silently floored", async () => {
+  await assert.rejects(
+    run({ source: memorySource(rowsText(5)), ref, parse: lines, startRow: -1, sink: () => {} }),
+    /startRow must not be negative/,
+  );
+});
+
 test("without a schema, transform in parse — the element type follows", async () => {
   // `normalize` is a pre-validation step and the types forbid it without a
   // schema: its output would have nothing to become, and the sink would still

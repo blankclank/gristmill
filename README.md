@@ -41,6 +41,7 @@ pnpm example:csv          # fetch a generated feed, parse it, print counts
 pnpm example:xml          # the same schema and sink, fed by nested XML
 pnpm example:gzip         # the same feed as a .csv.gz — one option differs
 pnpm example:file         # the same feed off local disk — one import differs
+pnpm example:resume       # dies at row 100k of 250k and resumes from the checkpoint
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
 pnpm bench:validators     # Standard Schema implementations
 pnpm bench:parsers        # CSV and XML parsers, in 64 KB chunks

@@ -9,6 +9,12 @@ import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
 export type Ctx = {
   count: (name: string, n?: number) => void;
   log: Logger;
+  /**
+   * The checkpoint: rows parsed through the end of this batch, across resumes.
+   * Store it with the batch, hand it back as `startRow`. Only set in `sink`,
+   * and not something the sink can count — rejected rows never reach it.
+   */
+  rowsRead: number;
 };
 
 export type RunReport = Report & { issues: IssueSummary; source: SourceStat };
@@ -34,6 +40,16 @@ type Common<Raw> = {
    * Must be at least 1: zero hands `parse` an empty slice forever, a hang.
    */
   chunkBytes?: number;
+  /**
+   * Resume: drop this many parsed rows before the sink. Take it from
+   * `ctx.rowsRead` and pin `ref.etag` alongside it.
+   *
+   * By row, not by byte offset — a byte offset needs a per-format resync and a
+   * seek index gzip has not got, so it would work on three of the source/format
+   * pairs we ship. The prefix is re-read and re-parsed; normalize, validate and
+   * the sink are what it skips.
+   */
+  startRow?: number;
   /**
    * Only for a body no magic can identify. A gzipped one is unzipped whether or
    * not this is set — a provider that ships `.gz` some days and plain others
@@ -104,14 +120,15 @@ export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
   const {
     source, ref, parse, normalize, schema, decompress,
-    batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,
+    batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500, startRow = 0,
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
+  if (!(startRow >= 0)) throw new Error(`startRow must not be negative, got: ${startRow}`);
   // The overloads above already proved sink matches whatever ran last.
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? (opts.quiet ? noopLogger : createLogger())).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
-  const ctx: Ctx = { count: (name, n) => metrics.count(name, n), log };
+  const ctx: Ctx = { count: (name, n) => metrics.count(name, n), log, rowsRead: startRow };
   const issues = emptyIssues();
 
   // One round trip: the response headers describe the object we are already
@@ -124,6 +141,12 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     resumable: stat.acceptsRanges,
     etag: stat.etag,
   });
+
+  if (startRow > 0) {
+    log.info("resuming", { startRow, pinned: ref.etag });
+    if (!ref.etag) log.warn("resuming without a pinned etag — a changed feed skips the wrong rows");
+  }
+  let toSkip = startRow;
 
   let bytes = 0;
   let lastBytes = 0;
@@ -215,7 +238,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       const t = metrics.now();
       // `issues.rows` is the only rejection count. A second one in `counts`
       // would be a separate tally of the same fact, free to disagree.
-      rows = await validateBatch(schema, inputs, rowsSeen, issues, sampleIssues);
+      rows = await validateBatch(schema, inputs, startRow + rowsSeen, issues, sampleIssues);
       validateMs = metrics.now() - t;
       metrics.record("validate", validateMs);
     } else {
@@ -223,6 +246,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     }
 
     const sinkAt = metrics.now();
+    ctx.rowsRead = startRow + rowsSeen + batch.length;
     await sink(rows, ctx);
     const sinkMs = metrics.now() - sinkAt;
     metrics.record("sink", sinkMs);
@@ -263,11 +287,22 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       const { done, value } = await reader.read();
       if (done) break;
       if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
+      if (toSkip > 0) {
+        toSkip--;
+        continue;
+      }
       batch.push(value);
       if (batch.length >= batchSize) await flush();
     }
     if (batch.length) await flush();
     else closeReadWindow();
+    // A feed shorter than the checkpoint is a changed feed, and a run that sank
+    // nothing looks exactly like one that finished.
+    if (toSkip > 0) {
+      throw new Error(
+        `resume at row ${startRow}, but the feed ended after ${startRow - toSkip} rows`,
+      );
+    }
   } catch (err) {
     await reader.cancel().catch(() => {});
     log.error("ingest failed", { err, rows: metrics.report().rows });
