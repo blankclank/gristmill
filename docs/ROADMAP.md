@@ -16,20 +16,21 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 175 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| `run()` pipeline, batching, metrics, issue reporting | done, 180 tests green — gzip unzips itself, and `RunReport` carries the source stat |
 | CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
-| Resume, S3, ingress, events, JSONL | not started |
+| Resume | done — `run({ startRow })`, by row; `ctx.rowsRead` is the checkpoint |
+| S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
 
-- `run()` **never passes a range.** `open(ref)` is called with one argument
-  ([pipeline.ts:104](../packages/core/src/pipeline.ts#L104)), so the `SourceReader` range parameter,
-  `SourceStat.acceptsRanges` and `RangeUnsupported` are a port with no caller. Resume is not
-  half-built; it is unbuilt.
+- `run()` **never passes a range**, and after feature 5 it still does not — resume turned out to be
+  a row count, not a byte offset. The `SourceReader` range parameter, `SourceStat.acceptsRanges` and
+  `RangeUnsupported` remain a port with no caller. `fileSource` and `httpSource` both implement and
+  test ranges that nothing in the pipeline asks for; S3 (feature 6) is the first thing that might.
 - The encoding / `decompress` / file-source work described in an earlier session **was not in this
   tree**. No commit, no stash, no recoverable blob. All three have since been rebuilt from scratch,
   as features 1 to 3.
@@ -162,38 +163,57 @@ ends with `source: SourceStat`. Two lines, and it was listed only as a footnote 
 
 ## Tier 2 — survive a 40 GB feed (a week)
 
-### 5. Checkpoint and resume
+### 5. Checkpoint and resume — **done, by row and not by byte**
 
-`run({ start?: number, onCheckpoint?: (c) => void })`. Pass `start` to `open()` as a range, emit
-`{ jobId, byteOffset, rowsDone }` after each successful sink, and resume by reopening at the saved
-offset with the pinned etag.
+`run({ startRow })` drops that many parsed rows before the sink, and `ctx.rowsRead` is the number to
+store. `example:resume` dies at row 100k of 250k and finishes with `100,000 + 150,000 = 250,000
+rows, each read once`.
 
-- **Where:** [pipeline.ts](../packages/core/src/pipeline.ts). The ports already say all of this;
-  only `run()` and the byte counter change. Persisting a checkpoint is the caller's job — the
-  example puts it in the same SQLite as the products.
-- **The trap:** a byte offset is only a row boundary by luck. Checkpoint the offset of the *last
-  byte the parser consumed*, not the last byte fetched, or resume replays or skips a partial row.
-  Cheapest correct version: parsers report bytes-consumed-at-row-end; row-level idempotency
-  ([store.ts](../examples/basic/src/store.ts)) already makes a small replay harmless.
-- **Not resumable, and it must say so:** gzip (feature 3), which needs an index to seek into.
-  Restart from zero and refuse loudly rather than resuming wrong.
-- **Encoding does not block resume**, contrary to what this said before feature 2 was built. A
-  checkpoint has to be a row-end byte offset regardless, and a row end is a character boundary in
-  every encoding — reopening there starts a fresh decoder on a clean boundary. Single-byte
-  charsets are trivially safe and UTF-16 lands on an even offset by construction.
-- **Done when:** an example kills itself at row 100k of 250k, restarts, and the store ends with the
-  same rows and hashes as an uninterrupted run.
-- **Size:** ~60 lines plus an example.
+**The planned design does not fit this codebase, and the reason is worth keeping.** It was
+`start?: number` as a byte offset plus an `onCheckpoint` callback. Three things were wrong with it:
+
+- **Parsers count characters, not bytes.** [csv.ts](../packages/parsers/src/csv.ts)'s `buf` is a
+  string and `drain()` returns a character index; xml.ts's `consumed` is a character count for
+  error positions. "Parsers report bytes-consumed-at-row-end" means maintaining a char→byte map on
+  the hot path, in the component whose stated principle is that bytes are not its business
+  ([decompress.ts](../packages/core/src/decompress.ts)).
+- **The offset alone is not enough to reopen with.** CSV must resync to a newline *and replay the
+  header* the parser learned from row 1; XML cannot resume mid-document without the element stack;
+  gzip has no seek index; a chunked response has no ranges. Three of the four source/format pairs
+  we ship cannot do it. A row count works on all of them.
+- **`onCheckpoint` would have been a fourth port with no caller.** `Ctx` already reaches `sink`, so
+  the number goes there — and only there can the caller commit it *inside its own transaction*. A
+  callback firing after `sink` returns cannot, and a checkpoint that outlives the rows it counts is
+  the one ordering that loses data.
+
+What it costs: the prefix is re-read and re-parsed. Normalize, validate and the sink are skipped,
+which on a feed landing in a database is the expensive end. Buying the network back is a separate,
+format-coupled feature, and it should wait for a measurement that says the network is the
+bottleneck.
+
+- **The trap that survived the redesign:** a resume past the end of the feed reads zero rows and
+  looks exactly like a clean finish — the same lesson `fileSource` learned about ranges. `run()`
+  throws instead, naming both numbers.
+- **Not resumable and it says so:** resuming without `ref.etag` logs a warning, because skipping N
+  rows of a feed that has since changed skips the wrong N. With the etag pinned, `open()` already
+  412s into `SourceChanged`.
+- **gzip resumes fine**, contrary to what this said when the plan was byte-based. Nothing seeks.
+- **Size:** 12 lines in `run()`, none anywhere else. No parser change, no source change.
 
 ### 6. S3 `SourceReader`
 
 `@aws-sdk/client-s3`, `HeadObject` for `stat()`, `GetObject` with a `Range` header for `open()`.
 
-- **Why after 5:** ranged reads with nobody to resume them is the port-with-no-caller mistake
-  again. Build it once a checkpoint exists to use it.
+- **The reason for putting it after 5 did not survive 5.** It read "ranged reads with nobody to
+  resume them is the port-with-no-caller mistake again — build it once a checkpoint exists to use
+  it." Resume turned out to be a row count, so no checkpoint will ever call `open(ref, range)`.
+  Ranges are still a port with no caller, and S3 does not change that: `GetObject` without a
+  `Range` is the whole of what `run()` asks for. Implement the range parameter here because the
+  interface has it, or leave it throwing — but do not build it believing something calls it.
 - **Budget more than the port suggests** — the SDK's stream type, retry config and credential chain
   are the work, not the two calls.
-- **Done when:** the same example runs unchanged against `s3://`, exercised over MinIO or R2.
+- **Done when:** an `example:s3` differs from `example:csv` by one import and one line, the way
+  `example:file` does. Exercised over MinIO or R2.
 - **Size:** ~80 lines, one dependency, and the first one in a non-example package.
 
 ---
@@ -207,6 +227,16 @@ Nothing here is needed to import a feed. Build when a consumer exists, not befor
 `started` / `progress` (throttled — metrics already throttles at 1/s) / `completed` / `failed`.
 Optional option, default noop. ~20 lines, and it unblocks anything that wants to watch a run.
 
+Two things the port does not admit to, both found by reading it rather than planning against it:
+
+- **Every `IngestEvent` carries a `jobId` and `run()` has none.** It takes a `SourceRef`, not a
+  job. So this is not one option but two, and the second one — an identifier `run()` never uses for
+  anything of its own — only makes sense once feature 8 hands it one. Until then a caller with a
+  `jobId` already has somewhere to put it: its own `EventPublisher` wrapper.
+- **`emit` returns a Promise**, so a progress event on the batch path is an await in the hot loop.
+  Metrics' 1/s gate is a `log`-only branch inside `observe`, not something a second consumer can
+  reuse — wiring events means lifting that gate out or writing a second one.
+
 ### 8. `JobIngress` + one queue adapter
 
 Redis Streams or BullMQ first: native DLQ, simplest correct lease. The whole point is
@@ -214,11 +244,18 @@ Redis Streams or BullMQ first: native DLQ, simplest correct lease. The whole poi
 must decouple, heartbeat must renew the lease mid-job. Needs a `processed_jobs` dedupe table
 alongside it, or at-least-once delivery imports the same feed twice.
 
+`IngestJob` predates feature 5 and has nowhere to put a checkpoint, so a redelivered job restarts
+from zero. Add `startRow` to it when this is built — and bump `v`, which is what it is for.
+
 ### 9. JSONL parser
 
 `Record<string, unknown>` per line, behind the same interface as CSV and XML. Three of the 16 real
-providers are JSON. Genuinely small — split on `\n`, `JSON.parse`, reuse CSV's `maxRowChars` and
-`onSkip` policy. It ranks here only because none of those three are urgent.
+providers are JSON. Genuinely small — split on `\n`, `JSON.parse`, and repeat CSV's `maxRowChars`
+and `onSkip` policy: they are options on `CsvOptions`, not shared code, so this copies the shape
+rather than importing it. It ranks here only because none of those three are urgent.
+
+`IngestJob.format` already lists `"jsonl"` — the fourth port with no caller, and the cheapest one
+to close.
 
 ### 10. Kafka adapter
 
@@ -229,7 +266,10 @@ prebuilt binary per platform in with it. Pay that only once throughput demands i
 ### 11. SSE frontend
 
 An `EventPublisher` subscriber, never wired into the pipeline.
-[serve.ts](../packages/fixtures/src/serve.ts) is the `node:http` bridge to reuse.
+[serve.ts](../packages/fixtures/src/serve.ts) is the `node:http` bridge, but it lives in
+`@gristmill/fixtures` — a private package every consumer takes as a devDependency, because its job
+is to generate fake feeds. Move it before depending on it at runtime; do not make a product feature
+import the test rig.
 
 ---
 
@@ -240,7 +280,7 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 - **Zip sources.** One provider (Partnerize). Zip's central directory is at the *end*, so streaming
   it is a real project, not a `pipeThrough`. Unzip in the fetcher, or accept a temp file.
 - **FTP.** One provider (Rakuten). A sync job that lands the file in object storage is less code
-  than an FTP `SourceReader`, and keeps the pipeline's source list at three.
+  than an FTP `SourceReader`, and keeps the source list at the two that exist plus S3.
 - **Lenient XML.** Malformed input fails the run, on purpose. Resuming past it — logging N issues
   and keeping the rest of the catalogue — is a policy change on live feeds, and it should be an
   explicit option someone asks for, not a default.
@@ -253,5 +293,5 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 
 ## Suggested order
 
-Tier 1 is done. 5 → 6 make it survivable at 40 GB. Stop there until something upstream needs
+Tier 1 and 5 are done. 6 is what is left of tier 2. Stop there until something upstream needs
 7 → 11, and take the rest of 4 with whichever of those wants a poller.
