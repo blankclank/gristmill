@@ -2,7 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { decompressed, type Decompress } from "./decompress.ts";
 import { createLogger, noopLogger, type Logger } from "./logger.ts";
 import { createMetrics, logReport, type Report } from "./metrics.ts";
-import type { SourceReader, SourceRef } from "./ports.ts";
+import type { SourceReader, SourceRef, SourceStat } from "./ports.ts";
 import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
 
 /** Handed to parse and sink so their tallies land in the returned Report. */
@@ -11,7 +11,7 @@ export type Ctx = {
   log: Logger;
 };
 
-export type RunReport = Report & { issues: IssueSummary };
+export type RunReport = Report & { issues: IssueSummary; source: SourceStat };
 
 type Common<Raw> = {
   source: SourceReader;
@@ -274,7 +274,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     throw err;
   }
 
-  const report: RunReport = { ...metrics.report(), issues };
+  const report: RunReport = { ...metrics.report(), issues, source: stat };
   if (!opts.quiet) {
     logReport(log, report, issues.rows ? { rejected: issues.rows } : undefined);
     if (issues.rows) log.warn("rejected rows", { byPath: issues.byPath });

@@ -154,6 +154,23 @@ test("the caller's etag is pinned onto the read, and nothing else is asked", asy
   assert.equal(statted, 0);
 });
 
+test("the report carries the stat open() returned", async () => {
+  // A caller cannot checkpoint or skip an unchanged feed off a number it never
+  // gets back. run() is the only thing that sees this stat.
+  const report = await run({
+    source: memorySource(rowsText(10)),
+    ref,
+    parse: lines,
+    quiet: true,
+    sink: () => {},
+  });
+  assert.deepEqual(report.source, {
+    size: rowsText(10).length,
+    etag: 'W/"mem"',
+    acceptsRanges: true,
+  });
+});
+
 // --- normalize + schema ------------------------------------------------------
 
 type Parsed = { n: number };
