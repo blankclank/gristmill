@@ -7,10 +7,12 @@
     "validators": "node src/validators.ts",
     "coerce": "node src/coerce-placement.ts",
     "parsers": "node src/parsers.ts",
+    "decompress": "node src/decompress.ts",
     "memory": "node --expose-gc src/memory.ts"
   },
   "dependencies": {
     "@gristmill/coerce": "workspace:*",
+    "@gristmill/core": "workspace:*",
     "@gristmill/fixtures": "workspace:*",
     "@gristmill/parsers": "workspace:*",
     "@gristmill/sources": "workspace:*",

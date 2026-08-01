@@ -23,6 +23,7 @@
     "bench:validators": "node packages/bench/src/validators.ts",
     "bench:coerce": "node packages/bench/src/coerce-placement.ts",
     "bench:parsers": "node packages/bench/src/parsers.ts",
+    "bench:decompress": "node packages/bench/src/decompress.ts",
     "bench:memory": "node --expose-gc packages/bench/src/memory.ts"
   },
   "devDependencies": {

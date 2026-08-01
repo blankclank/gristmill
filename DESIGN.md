@@ -24,7 +24,8 @@ useful part.
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
    batch size, not file size. Everything else follows from this.
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
-   something buffers. One measured exception: gzip — see [ROADMAP feature 7](docs/ROADMAP.md).
+   something buffers. Gzip was the one measured exception until the inflater stopped being
+   driven by `pipeThrough` — see [ROADMAP feature 7](docs/ROADMAP.md).
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
 4. **Source- and sink-swappable.** A feed may live on disk or behind HTTP — object storage
@@ -457,10 +458,24 @@ a source that counts what has been pulled out of it, with read-ahead bounded to 
 JetStream publish per product, so the sink is 85% of the run, and peak RSS is 396 / 395 / 396 MB
 across 50k / 200k / 800k rows. Flat across 16x with the broker setting the pace.
 
-**Gzip is the exception, and it is measured.** `DecompressionStream` pulls its input whether or not
-anyone reads its output, so `pipeThrough` lets the source run at full speed behind a stalled sink —
-about +40 MB of RSS per doubling of the *compressed* size, and a failed run that still downloads
-100% of the feed. [ROADMAP feature 7](docs/ROADMAP.md) has the tables and the test that pins it.
+**Gzip was the exception, and the fix was a driver, not a dependency.** `DecompressionStream` pulls
+its input whether or not anyone reads its output, so `pipeThrough` let the source run at full speed
+behind a stalled sink. Its writable never signals otherwise — `writer.ready` is always resolved, so
+the transform's own backpressure is not something a caller can gate on. Feeding it one chunk per
+chunk demanded out is what holds the line, and `bench:decompress` is the measurement:
+
+```
+8 KB chunks                   source read      verdict
+plain source (control)             2/6527      holds the source          53.5 MB feed
+ours (shipping)                     10/959      holds the source          7.8 MB gzipped
+pipeThrough (replaced)             959/959      drains the whole source
+writer.ready-gated feed            959/959      drains the whole source
+```
+
+The denominators differ because the feeds do — the same rows are 6527 chunks on the wire and 959
+gzipped. The bound is a constant, not a fraction: zlib holds ~64 KB of input, so the read-ahead is
+~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped. [ROADMAP feature 7](docs/ROADMAP.md)
+has what it used to cost.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
 `@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
@@ -649,8 +664,9 @@ In rough dependency order. Each is a phase, not a sprint.
 
 1. **Re-benchmark properly, with repeats.** The tables above are single runs taken to confirm the
    pipeline works, not careful measurements. The rankings held; the numbers deserve better.
-2. **Drive `DecompressionStream` by hand**, so a gzipped feed backpressures like a plain one. The
-   only measured defect in a hard constraint. One attempt deadlocked, so the size is unknown.
+2. ~~**Drive `DecompressionStream` by hand**~~ — done, and it was 35 lines rather than the project
+   an earlier deadlocked attempt suggested. A gzipped feed now backpressures like a plain one;
+   `bench:decompress` measures it and `pipeline.test.ts` pins it.
 3. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
    it was built anyway.
 4. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
@@ -661,8 +677,8 @@ In rough dependency order. Each is a phase, not a sprint.
    the caller can replace it wholesale; validation is 5% of a run against the sink's 85%, so there
    is nothing for a worker to win. See "One port, four callbacks".
 
-Which leaves one open item, and it is a defect rather than a feature. That is the honest state of
-the design: it is done, apart from gzip.
+Which leaves item 1, and it changes no code and no ranking held only by a hair. That is the honest
+state of the design: the feature list and the one defect against it are both closed.
 
 ---
 

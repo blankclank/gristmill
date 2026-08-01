@@ -7,7 +7,7 @@ export async function decompressed(
   s: ReadableStream<Uint8Array>,
   how?: Decompress,
 ): Promise<ReadableStream<Uint8Array>> {
-  if (how !== undefined) return s.pipeThrough(new DecompressionStream(how));
+  if (how !== undefined) return inflated(s, how);
 
   const reader = s.getReader();
   // `chunkBytes` may be 1, and a short first chunk must not read as "not gzipped".
@@ -35,5 +35,49 @@ export async function decompressed(
   });
 
   const gzipped = at === 2 && peek[0] === 0x1f && peek[1] === 0x8b;
-  return gzipped ? rest.pipeThrough(new DecompressionStream("gzip")) : rest;
+  return gzipped ? inflated(rest, "gzip") : rest;
+}
+
+const NOTHING = Symbol("no output yet");
+
+// One chunk in per chunk demanded out. `pipeThrough` drains the source instead, and
+// `writer.ready` cannot gate it — it is always resolved. `bench:decompress` measures both.
+function inflated(s: ReadableStream<Uint8Array>, how: Decompress): ReadableStream<Uint8Array> {
+  const ds = new DecompressionStream(how);
+  const writer = ds.writable.getWriter();
+  const out = ds.readable.getReader();
+  const inp = s.getReader();
+  let ended = false;
+  let pending: ReturnType<typeof out.read> | null = null;
+
+  const feedOne = async () => {
+    try {
+      const { done, value } = await inp.read();
+      if (!done) await writer.write(value);
+      else if (!ended) {
+        ended = true;
+        await writer.close();
+      }
+    } catch (cause) {
+      // Abort, not rethrow: the read below waits on output that a dead source will never produce.
+      ended = true;
+      await writer.abort(cause).catch(() => {});
+    }
+    return NOTHING;
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(c) {
+      // Held across pulls: a chunk fed in may yield no output, and the read still stands.
+      pending ??= out.read();
+      while (!ended) {
+        if ((await Promise.race([pending, feedOne()])) !== NOTHING) break;
+      }
+      const r = await pending;
+      pending = null;
+      if (r.done) return c.close();
+      c.enqueue(r.value);
+    },
+    cancel: (reason) => void Promise.all([inp.cancel(reason), out.cancel(reason)]),
+  });
 }

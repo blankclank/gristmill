@@ -764,10 +764,10 @@ test("an async sink stops the source, rather than only the loop", async () => {
   assert.ok(first <= share + 8, `first batch cost ${first} of ${total} chunks, not ~${share}`);
 });
 
-// The break measured in ROADMAP feature 7, pinned so it cannot widen unnoticed:
-// DecompressionStream pulls its input whether or not anyone reads its output.
-test("a gzipped source drains past the sink — the one place backpressure does not hold", async () => {
-  const { source, total, read } = countingSource(await gzip(rowsText(2000)));
+// The feed has to out-size zlib's own input buffer: a 5 KB one fits inside it and proves nothing.
+test("a gzipped source holds the source too, not only a plain one", async () => {
+  const CHUNK = 4096;
+  const { source, total, read } = countingSource(await gzip(rowsText(300_000)), CHUNK);
   let atFirstBatch = -1;
 
   await run({
@@ -776,13 +776,17 @@ test("a gzipped source drains past the sink — the one place backpressure does 
     parse: lines,
     batchSize: 500,
     logger: noopLogger,
+    // Only the first batch stalls: 600 of them at 20ms each is twelve seconds of nothing.
     async sink() {
+      if (atFirstBatch !== -1) return;
       await sleep(20);
-      if (atFirstBatch === -1) atFirstBatch = read();
+      atFirstBatch = read();
     },
   });
 
-  assert.equal(atFirstBatch, total, "gzip now backpressures; delete this test and the roadmap note");
+  // A constant, not a fraction: the same 20 chunks whether the feed is 672 KB or 2 MB compressed.
+  assert.ok(atFirstBatch * CHUNK <= 128 * 1024, `first batch cost ${atFirstBatch} chunks of ${total}`);
+  assert.ok(atFirstBatch < total, "the whole source was read before the first batch landed");
 });
 
 test("an aborted run rejects with the reason, after the batch in flight lands", async () => {

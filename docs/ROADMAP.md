@@ -25,7 +25,7 @@ like progress.
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
-| Backpressure to an async sink | done, and asserted — [`examples/queue`](../examples/queue) is the caller that proved it |
+| Backpressure to an async sink | done, and asserted — [`examples/queue`](../examples/queue) is the caller that proved it. Gzip holds the line too, since feature 7 |
 | Ingress, events, workers | **cut from the plan**, not pending — see *Deliberately not doing* for each |
 
 Three corrections worth recording, because all three were believed otherwise:
@@ -108,8 +108,8 @@ format.
   the old behaviour, so both halves of the distinction are reachable.
 - **The trade is `chunkBytes`.** The cap is applied to wire bytes, so `parse` receives whatever
   they inflate to — around 5x on a text feed, which DESIGN's size sweep prices at ~16 MB of RSS.
-- **Gzip is where hard constraint 2 bends**, and it is the one place backpressure does not hold.
-  See feature 7 — it is now a tracked defect with a test pinning it, not a footnote.
+- **Gzip used to be where hard constraint 2 bent**, because `pipeThrough` read the source whether
+  or not the sink was ready. Feature 7 replaced the driver; a gzipped feed now holds the same line.
 
 ### 4. HTTP source, for servers in the wild — **`headers` done, the rest deferred**
 
@@ -228,13 +228,13 @@ Four things the plan did not say:
   at all: picking one is the sink author's call, and the sink is one line wide. The comparison
   that settled *this example* lives in [its own README](../examples/queue/README.md).
 
-### 7. Gzip drains past the sink — **known, pinned, unfixed**
+### 7. Gzip holds the source too — **done**
 
-The one hole in feature 6, and it predates it. `DecompressionStream` pulls its input whether or not
-anyone reads its output, so `pipeThrough` lets the source run at full speed behind a stalled sink.
-Two consequences, both measured:
+The one hole in feature 6, and it predated it. `DecompressionStream` pulls its input whether or not
+anyone reads its output, so `pipeThrough` let the source run at full speed behind a stalled sink.
+Two consequences, both measured before the fix:
 
-- **RSS stops being a horizontal line.** Fixture compressing in a child process, slow sink:
+- **RSS stopped being a horizontal line.** Fixture compressing in a child process, slow sink:
 
   | wire | plain RSS | wire | gzip RSS |
   |---|---|---|---|
@@ -242,21 +242,44 @@ Two consequences, both measured:
   | 691 MB | 269 MB | 96 MB | 322 MB |
   | 1386 MB | 269 MB | 386 MB | 426 MB |
 
-  About +40 MB per doubling of the *compressed* size — sublinear, so a 4 GB `.csv.gz` extrapolates
-  to ~560 MB rather than to the whole file. Survivable, and worth knowing before someone reads
-  constraint 2 and believes it here.
-- **A failed run still downloads the rest.** With a sink that throws on the first batch, a plain
-  source is cancelled after 0.7% and a gzipped one reads 100% — the cancel arrives after the drain
-  has already finished it. Not a leaked socket, but the bytes are paid for.
+  About +40 MB per doubling of the *compressed* size. That table is the old behaviour; it has not
+  been re-run against the fix, because the read-ahead it came from is now a bounded constant.
+- **A failed run still downloaded the rest.** With a sink that throws on the first batch, a plain
+  source was cancelled after 0.7% and a gzipped one read 100% — the cancel arrived after the drain
+  had already finished it. Not a leaked socket, but the bytes were paid for.
 
-`pipeline.test.ts` now pins this rather than leaving it in prose: *"a gzipped source drains past
-the sink"* asserts the whole source is read by the first batch, and its message says to delete it
-and this section if that ever stops being true. It also serves as the negative control for feature
-6's test — same source, same shape, opposite answer.
+**The fix is a driver, and it is 35 lines.** `decompressed()` feeds the transform one input chunk
+per output chunk demanded, holding one `out.read()` across pulls because a chunk fed in may yield
+no output. `bench:decompress` is the measurement, and it also rules out the obvious alternative:
 
-**Fixing it means driving `DecompressionStream` by hand instead of `pipeThrough`.** One attempt
-deadlocked, so the size of that job is unmeasured. Do it when a compressed feed is large enough
-that ~560 MB matters, or when paying for a cancelled download's bytes does.
+```
+8 KB chunks                   source read      verdict
+plain source (control)             2/6527      holds the source          53.5 MB feed
+ours (shipping)                     10/959      holds the source          7.8 MB gzipped
+pipeThrough (replaced)             959/959      drains the whole source
+writer.ready-gated feed            959/959      drains the whole source
+```
+
+The two denominators differ because the two feeds do: 53.5 MB of rows is 6527 chunks on the wire
+and 959 once gzipped.
+
+Three things worth recording, because two of them cost a session each:
+
+- **`writer.ready` is not a gate.** Node's `DecompressionStream` writable never signals
+  backpressure, so a feed loop that waits on `writer.ready` drains exactly as hard as
+  `pipeThrough`. Both DESIGN and this file used to say the fix was "drive it by hand", which is
+  true but names the wrong half — what matters is that demand comes from the *reader*, not that
+  the driver is hand-written.
+- **The earlier attempt deadlocked because it fed one chunk and then blocked on output.** A chunk
+  that inflates to nothing has to be followed by another, which is the `Promise.race` in
+  `feedOne`. That is the whole of what "the size of that job is unmeasured" was hiding.
+- **The read-ahead bound is a constant, not a fraction.** zlib holds ~64 KB of input, so a stalled
+  sink costs ~67–82 KB of compressed bytes whether the feed is 672 KB or 2 MB gzipped. The test
+  feed had to grow to match: the old 5 KB one fits entirely inside that buffer, so it reads as
+  "drains" under both drivers and proves nothing either way.
+
+`pipeline.test.ts` pins the fixed behaviour — *"a gzipped source holds the source too, not only a
+plain one"*. Reverted to `pipeThrough` it fails with `first batch cost 165 chunks of 165`.
 
 ---
 
@@ -267,7 +290,7 @@ described somebody's deployment rather than this library, and the fourth because
 would have added already exists under another name. *Deliberately not doing* has each with its
 reason.
 
-**The feature list is finished.** What is left is one measured defect, above.
+**The feature list is finished**, and so is the one defect that was left against it.
 
 ---
 
@@ -324,9 +347,9 @@ Tiers 1 and 2 are done and tier 3 no longer exists. **The library is feature-com
 claims to do** — which is the honest reading once the service tier is gone rather than pending, and
 a smaller claim than the one this file opened with.
 
-One thing left: **feature 7**, the gzip drain. A measured defect in a hard constraint, with a test
-already pinning it, and the only open item not waiting on a caller. It goes the moment a compressed
-feed gets big enough to care.
+Feature 7 closed the last one, and it is worth naming what deferred it for so long: the fix was
+recorded as an unmeasured project on the strength of a single failed attempt. It was 35 lines. A
+deferral that carries no measurement is a guess with a date on it.
 
-Everything else on this page now waits on somebody asking — the rest of feature 4 lands with
+Everything on this page now waits on somebody asking — the rest of feature 4 lands with
 whichever caller wants a poller, and the ranges nothing calls stay uncalled until something does.

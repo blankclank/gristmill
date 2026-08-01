@@ -53,6 +53,7 @@ pnpm queue:down
 pnpm bench:validators     # Standard Schema implementations
 pnpm bench:parsers        # CSV, XML, JSON and JSONL parsers, in 64 KB chunks
 pnpm bench:parsers json   # one format only — both benches take csv, xml, json, jsonl
+pnpm bench:decompress     # does a gzipped source hold the line? three drivers, three chunk sizes
 pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahead behind it
 ```
 

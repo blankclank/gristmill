@@ -74,6 +74,9 @@ importers:
       '@gristmill/coerce':
         specifier: workspace:*
         version: link:../coerce
+      '@gristmill/core':
+        specifier: workspace:*
+        version: link:../core
       '@gristmill/fixtures':
         specifier: workspace:*
         version: link:../fixtures
