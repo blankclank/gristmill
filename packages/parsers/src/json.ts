@@ -40,6 +40,8 @@ export function jsonRows(
   /** The last string at depth 1 that a `:` confirmed was a key. */
   let lastKey: string | null = null;
   let closed = false;
+  let skipping = false;
+  let carryEscape = false;
 
   const emit = (span: string) => {
     const text = span.trim();
@@ -59,17 +61,23 @@ export function jsonRows(
     controller.enqueue(value as JsonRow);
   };
 
-  /** One past the closing quote, or -1 when the chunk ends inside the string. */
-  const stringEnd = (from: number): number => {
-    let at = from + 1;
+  /** Content starts at `base`: everything before it is resolved, so a backslash run cut by a chunk edge is not recounted. */
+  const closeAt = (base: number): number => {
+    let at = base;
     for (;;) {
       const q = buf.indexOf('"', at);
       if (q === -1) return -1;
       let back = q - 1;
-      while (back >= from && buf.charCodeAt(back) === BACKSLASH) back--;
+      while (back >= base && buf.charCodeAt(back) === BACKSLASH) back--;
       if ((q - 1 - back) % 2 === 0) return q + 1;
       at = q + 1;
     }
+  };
+
+  const endsEscaped = (base: number): boolean => {
+    let i = buf.length;
+    while (i > base && buf.charCodeAt(i - 1) === BACKSLASH) i--;
+    return (buf.length - i) % 2 === 1;
   };
 
   /** Consume whole elements out of `buf`, returning where the unconsumed tail starts. */
@@ -79,13 +87,31 @@ export function jsonRows(
 
     for (;;) {
       if (rowDepth === -1) {
+        if (skipping) {
+          const base = carryEscape ? pos + 1 : pos;
+          const end = closeAt(base);
+          if (end === -1) {
+            if (final) return buf.length;
+            carryEscape = endsEscaped(base);
+            return buf.length;
+          }
+          skipping = false;
+          carryEscape = false;
+          pos = end;
+        }
         while (pos < buf.length) {
           const c = buf.charCodeAt(pos);
 
           if (c === QUOTE) {
-            const end = stringEnd(pos);
-            // ponytail: metadata string longer than maxRowChars fails the run; track string state across chunks if one legitimately is.
-            if (end === -1) return final ? buf.length : pos;
+            const end = closeAt(pos + 1);
+            if (end === -1) {
+              if (final) return buf.length;
+              // A string longer than `path` cannot be the key being sought, so its bytes are dead.
+              if (path !== undefined && buf.length - pos - 1 <= path.length) return pos;
+              skipping = true;
+              carryEscape = endsEscaped(pos + 1);
+              return buf.length;
+            }
             if (depth === 1) {
               let at = end;
               while (at < buf.length && isSpace(buf.charCodeAt(at))) at++;
@@ -132,7 +158,7 @@ export function jsonRows(
         const c = buf.charCodeAt(at);
 
         if (c === QUOTE) {
-          const end = stringEnd(at);
+          const end = closeAt(at + 1);
           if (end === -1) return final ? buf.length : elemStart;
           at = end;
           continue;

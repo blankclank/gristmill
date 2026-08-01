@@ -139,3 +139,40 @@ test("encoding: a latin-1 feed decodes, and the default would have corrupted it"
 test("encoding: an unknown label is refused, not silently utf-8", () => {
   assert.throws(() => jsonRows(chunked("[]", 8), { encoding: "utf-9" }), RangeError);
 });
+
+test("metadata larger than maxRowChars no longer fails a well-formed document", async () => {
+  const doc = `{"schema":"${"x".repeat(2_000_000)}","items":[{"id":"1"},{"id":"2"}]}`;
+  assert.deepEqual(await parse(doc, 65536, items), [{ id: "1" }, { id: "2" }]);
+  assert.deepEqual(await parse(doc, 65536, { ...items, maxRowChars: 4096 }), [
+    { id: "1" },
+    { id: "2" },
+  ]);
+});
+
+test("a dropped string ends where its escapes say, at every chunk boundary", async () => {
+  // A quote closes on an even run of backslashes, and the run can be cut in half.
+  const tails = ['a\\"b', "a\\\\", "a\\\\\\\\", '\\\\\\"', "\\u0022x", "\\\\", "\\\\\\\\\\\\"];
+  for (const tail of tails) {
+    const meta = "x".repeat(40) + tail;
+    const doc = `{"m":"${meta}","items":[{"id":"1"},{"id":"2"}]}`;
+    assert.equal((JSON.parse(doc) as { items: unknown[] }).items.length, 2, `fixture ${tail}`);
+    for (const size of [1, 2, 3, 5, 8, 13, 4096]) {
+      assert.deepEqual(
+        await parse(doc, size, items),
+        [{ id: "1" }, { id: "2" }],
+        `tail ${JSON.stringify(tail)} at chunk ${size}`,
+      );
+    }
+  }
+});
+
+test("a key is still matched when the string that precedes it was dropped", async () => {
+  const doc = `{"junk":"${"y".repeat(50_000)}","items":[{"id":"1"}]}`;
+  assert.deepEqual(await parse(doc, 512, { ...items, maxRowChars: 1024 }), [{ id: "1" }]);
+  // The sought key straddling a chunk edge is held, not dropped.
+  assert.deepEqual(await parse(`{"items":[{"id":"1"}]}`, 4, items), [{ id: "1" }]);
+});
+
+test("a document that ends inside dropped metadata still fails", async () => {
+  await assert.rejects(() => parse(`{"m":"${"x".repeat(5000)}`, 256, items), /no array at `items`/);
+});
