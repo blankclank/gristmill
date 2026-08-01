@@ -454,7 +454,7 @@ awaits cannot demonstrate a pipeline that waits for its sink.
 The evidence is two things. `pipeline.test.ts` asserts the property directly — an awaiting sink and
 a source that counts what has been pulled out of it, with read-ahead bounded to the one chunk each
 `counted` and the parse pipes hold. [`examples/queue`](examples/queue) is the caller behind it: a
-JetStream publish per product, so the sink is 85% of the run, and peak RSS is 368 / 389 / 389 MB
+JetStream publish per product, so the sink is 85% of the run, and peak RSS is 396 / 395 / 396 MB
 across 50k / 200k / 800k rows. Flat across 16x with the broker setting the pace.
 
 **Gzip is the exception, and it is measured.** `DecompressionStream` pulls its input whether or not

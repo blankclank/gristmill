@@ -201,11 +201,13 @@ the run and the broker sets the pace. Measured across a 16x range:
 
 | rows | feed | peak RSS | sink share |
 |---|---|---|---|
-| 50k | 10.4 MB | 368 MB | 81% |
-| 200k | 42.2 MB | 389 MB | 84% |
-| 800k | 170.2 MB | 389 MB | 85% |
+| 50k | 10.4 MB | 396 MB | 81% |
+| 200k | 42.2 MB | 395 MB | 84% |
+| 800k | 170.2 MB | 396 MB | 85% |
 
-Flat, and every published row is in the stream at all three sizes.
+Flat, and every published row is in the stream at all three sizes. The example's `ACK=0`
+measures what the ack is worth: one flush per batch instead, 4x the throughput, and about a
+tenth of the feed dropped by the stream's ingest queue at 800k. Its README has the log line.
 
 Four things the plan did not say:
 
