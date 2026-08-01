@@ -11,7 +11,7 @@
 // A slow sink is the case that used to break bounded memory — DESIGN.md. Watch
 // RSS while this runs; it should not track ROWS.
 
-import { unlinkSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
@@ -23,13 +23,10 @@ const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;
 const DB = scratch("gristmill-example.db");
 
-for (const suffix of ["", "-wal", "-shm"]) {
-  try {
-    unlinkSync(DB + suffix);
-  } catch {
-    // A first run has nothing to clean up.
-  }
-}
+// Pass 1 has to write every row for pass 2 to mean anything, so last run's
+// database goes first — WAL sidecars included, or a fresh file recovers from a
+// stale journal. `force` ignores the missing files of a first run, nothing else.
+for (const suffix of ["", "-wal", "-shm"]) rmSync(DB + suffix, { force: true });
 
 using fixture = await startFixture();
 const feed = csvFeed(fixture.origin, ROWS);
