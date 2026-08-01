@@ -545,9 +545,11 @@ const compress = async (text: string, format: Decompress): Promise<Uint8Array> =
 };
 const gzip = (text: string) => compress(text, "gzip");
 
-const byteSource = (bytes: Uint8Array, chunkSize = 64): SourceReader => {
+/** `read()` is how much of the source has been pulled, so a sink can ask mid-run. */
+const countingSource = (bytes: Uint8Array, chunkSize = 64) => {
   const stat = { size: bytes.byteLength, acceptsRanges: false };
-  return {
+  let chunks = 0;
+  const source: SourceReader = {
     async stat() {
       return stat;
     },
@@ -558,13 +560,18 @@ const byteSource = (bytes: Uint8Array, chunkSize = 64): SourceReader => {
         stream: new ReadableStream<Uint8Array>({
           pull(c) {
             if (at >= bytes.byteLength) return c.close();
+            chunks++;
             c.enqueue(bytes.subarray(at, (at += chunkSize)));
           },
         }),
       };
     },
   };
+  return { source, total: Math.ceil(bytes.byteLength / chunkSize), read: () => chunks };
 };
+
+const byteSource = (bytes: Uint8Array, chunkSize = 64): SourceReader =>
+  countingSource(bytes, chunkSize).source;
 
 test("a gzipped source reaches the sink as the same rows as the plain one", async () => {
   const text = rowsText(2000);
@@ -708,6 +715,55 @@ test("a feed too short to hold the magic is passed through", async () => {
     sink: (b) => void seen.push(...b),
   });
   assert.deepEqual(seen, ["x"]);
+});
+
+// The sqlite example cannot make this assertion: DatabaseSync blocks the loop
+// rather than yielding it, so it never proves the read stops across an await.
+test("an async sink stops the source, rather than only the loop", async () => {
+  const { source, total, read } = countingSource(new TextEncoder().encode(rowsText(2000)));
+  let first = -1;
+
+  await run({
+    source,
+    ref,
+    parse: lines,
+    batchSize: 500,
+    logger: noopLogger,
+    async sink() {
+      const at = read();
+      await sleep(20);
+      // Not zero: `counted` and each pipe in `parse` hold one chunk. Bounded is the property —
+      // a broken chain drains the rest of the source during the sleep.
+      assert.ok(read() - at <= 8, `source read ${read() - at} chunks ahead while the sink awaited`);
+      if (first === -1) first = at;
+    },
+  });
+
+  // 500 of 2000 rows is a quarter of the feed, so a quarter of the chunks is what the
+  // first batch needs. Everything past that is read the sink never asked for.
+  const share = total / 4;
+  assert.ok(first <= share + 8, `first batch cost ${first} of ${total} chunks, not ~${share}`);
+});
+
+// The break measured in ROADMAP feature 7, pinned so it cannot widen unnoticed:
+// DecompressionStream pulls its input whether or not anyone reads its output.
+test("a gzipped source drains past the sink — the one place backpressure does not hold", async () => {
+  const { source, total, read } = countingSource(await gzip(rowsText(2000)));
+  let atFirstBatch = -1;
+
+  await run({
+    source,
+    ref,
+    parse: lines,
+    batchSize: 500,
+    logger: noopLogger,
+    async sink() {
+      await sleep(20);
+      if (atFirstBatch === -1) atFirstBatch = read();
+    },
+  });
+
+  assert.equal(atFirstBatch, total, "gzip now backpressures; delete this test and the roadmap note");
 });
 
 test("an aborted run rejects with the reason, after the batch in flight lands", async () => {
