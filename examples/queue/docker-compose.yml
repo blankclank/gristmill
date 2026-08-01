@@ -1,12 +1,22 @@
-# One container, one flag. `-js` turns on JetStream, which is what makes a publish
-# return a server ack — and an ack is the only reason this example proves anything.
+# One container. `-js` turns on JetStream, which is what makes a publish return a server
+# ack — and an ack is the only reason this example proves anything.
 #
 # No volume on purpose: each run recreates the stream, so persistence across restarts
 # would only let a stale run's messages into the final count.
+#
+# The limits are sized off what a run actually costs — ~0.45 of a core, ~38 MB of RSS and
+# ~100 MB of store for 300k rows — with room to spare, so they cap a runaway `ROWS=` rather
+# than throttle the measurements. JetStream's own ceilings need a config file: the server
+# takes no `--max_file_store` flag.
 services:
   nats:
     image: nats:alpine
-    command: ["-js", "-m", "8222"]
+    command: ["-js", "-m", "8222", "-c", "/etc/nats/nats.conf"]
+    configs:
+      - source: jetstream-limits
+        target: /etc/nats/nats.conf
+    cpus: 2.0
+    mem_limit: 512m
     ports:
       - "4222:4222" # clients
       - "8222:8222" # monitoring, and the healthcheck below
@@ -15,3 +25,14 @@ services:
       interval: 1s
       timeout: 2s
       retries: 20
+
+configs:
+  jetstream-limits:
+    # Without these JetStream sizes itself against the host disk. `max_file` is the one that
+    # matters: the store lives in the container's writable layer, so an unbounded run fills
+    # the host. `max_mem` binds only `storage: memory` streams, which this example does not use.
+    content: |
+      jetstream {
+        max_mem: 64MB
+        max_file: 2GB
+      }
