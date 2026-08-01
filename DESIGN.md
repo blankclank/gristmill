@@ -4,8 +4,10 @@
 controls the flow rate so the machine downstream isn't destroyed by the head of water above it.
 That is this project.*
 
-**Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a worker
-that runs continuously, pulls feeds from object storage, and grinds them into a normalised store.
+**Purpose: bulk-import large volumes of product data from feed files.** Not a demo — a library a
+long-running worker can be built on, that reads a feed off HTTP or disk and grinds it into a
+normalised store. It imports the feed; it is not the worker. *Where the library stops* draws that
+line and says why it moved.
 
 **Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step.
 Every source and I/O call sits behind a port: `@gristmill/core` ships no `node:` import at all —
@@ -22,181 +24,149 @@ useful part.
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
    batch size, not file size. Everything else follows from this.
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
-   something buffers. One measured exception: `decompress` — see the roadmap's feature 3.
+   something buffers. One measured exception: gzip — see [ROADMAP feature 7](docs/ROADMAP.md).
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
-4. **Source- and sink-swappable.** A feed may live on S3, on disk, or behind HTTP, and land in
-   SQLite, Postgres or a queue. A source costs an adapter behind `SourceReader`; a sink is a
-   callback `run()` awaits. Neither costs a rewrite of the pipeline.
-5. **Upstream-agnostic.** A job may arrive from HTTP, a queue, a Kafka topic, an S3 event, or
-   cron. The pipeline must not know or care which.
+4. **Source- and sink-swappable.** A feed may live on disk or behind HTTP — object storage
+   included, since a presigned URL is just HTTP — and land in SQLite, Postgres or a queue. A
+   source costs an adapter behind `SourceReader`; a sink is a callback `run()` awaits. Neither
+   costs a rewrite of the pipeline.
+5. **Upstream-agnostic.** Work may arrive from HTTP, a queue, a Kafka topic, an S3 event, or cron.
+   The pipeline must not know or care which — and must not ship an opinion about it either.
 
 Explicit non-goal: heroic recovery of malformed XML. Reject, count, move on.
 
 ---
 
-## Upstream: two ports, not one
+## Where the library stops
 
-The critical split. **How a job arrives** and **where the bytes live** are independent concerns,
-and conflating them is what makes ingest services impossible to re-platform.
+**gristmill imports a feed. It does not run a service.** `run()` takes a resolved plan — a
+`SourceReader`, a `SourceRef`, a `parse`, a `sink` — and grinds one feed with it. Everything above
+that line belongs to whoever calls it: how a job arrives, what its envelope looks like, how a lease
+is held, which store a tenant maps to, what happens on the third attempt.
+
+That boundary has moved, and the move is the useful part. An earlier version of this file specified
+a `JobIngress` port with a `Lease`, an `IngestJob` envelope, an ingress-adapter table, and a tier of
+roadmap features to implement them against Redis, Kafka and SSE. All of it is gone, for two reasons:
+
+- **A feed-ingest library that ships a queue consumer has decided the shape of its consumer's
+  service.** Any real caller already has a queue, a job table and a retry policy, and none of them
+  look like the ones specified here.
+- **None of it was ever built.** The rule this project states three times is *no port without a
+  caller*; those were ports whose caller was an application nobody had written. They read like
+  progress for months while being an untested guess about someone else's architecture.
+
+The one thing worth keeping from that material is the observation that killed it. Map a plausible
+job envelope against what [`run()`](packages/core/src/pipeline.ts) actually accepts and almost
+nothing survives the trip: a `uri` and an `etag` become a `SourceRef`, and every other field — the
+job id, the format, the tenant, the attempt count — is consumed by a registry lookup or a policy
+decision *above* `run()`. There was never one pipeline reaching up to a queue. There was a grinder,
+and a caller-owned resolver deciding what to feed it.
+
+What survives is one interface — the only one in `core/ports.ts`, which otherwise holds just its
+ref and stat types and the three errors it can raise:
 
 ```ts
-// Only SourceReader is in core/ports.ts; the rest are design until an adapter exists.
-
-// 1. How work arrives. Push (queue/Kafka/webhook) or pull (cron poll).
-interface JobIngress {
-  subscribe(handler: (job: IngestJob, lease: Lease) => Promise<void>): Promise<void>;
-}
-
-interface Lease {
-  heartbeat(): Promise<void>;   // extend the lease; called during long work
-  ack(): Promise<void>;
-  retry(reason: string): Promise<void>;
-  deadLetter(reason: string): Promise<void>;
-}
-
-// 2. Where the bytes live. `acceptsRanges` says whether a partial read is possible.
-//    No `kind` on the ref: the caller already picked the adapter. The envelope
-//    above carries it, because a router reading one does have to choose.
+// Where the bytes live. `acceptsRanges` says whether a partial read is possible.
+// No `kind` on the ref: the caller already picked the adapter.
 type SourceStat = { size?: number; etag?: string; acceptsRanges: boolean };
 
 interface SourceReader {
-  // For deciding whether to open at all — the cron poller diffing etags.
+  // For deciding whether to open at all — a caller's poller diffing etags.
   stat(ref: SourceRef): Promise<SourceStat>;
   // The stat rides back with the body: those are the response headers anyway,
   // and a HEAD first would buy a second round trip and the same answer.
   open(ref: SourceRef, range?: { start: number; end?: number }):
     Promise<{ stream: ReadableStream<Uint8Array>; stat: SourceStat }>;
 }
-
-// 3. What we tell the world.
-interface EventPublisher {
-  emit(event: IngestEvent): Promise<void>;
-}
 ```
 
-Only `SourceReader` is implemented. `open()` with a range throws `RangeUnsupported` rather than
-silently handing back the whole body from offset zero — that silent case is the one that
-duplicates rows.
+`open()` with a range throws `RangeUnsupported` rather than silently handing back the whole body
+from offset zero — that silent case is the one that duplicates rows.
 
 `run()` calls `open()` and nothing else. Statting first cost an HTTP HEAD per import to learn what
 the GET's own headers already said, and the etag it pinned onto a read issued microseconds later
 guarded a window nothing can go wrong in. The pin that matters is `ref.etag` from a previous read,
 and `open` takes it directly.
 
-### The job envelope
+### What a caller still has to get right
 
-**Never put the payload on the queue. Put the pointer.** Kafka's default max message size is
-~1 MB; a feed is gigabytes. The message describes work; object storage holds the bytes.
+Not gristmill's job, and not documented here beyond the pointer — but a feed importer meets these
+whatever it is embedded in, so they are worth knowing before they bite:
 
-```ts
-type IngestJob = {
-  v: 1;                                    // versioned — envelopes outlive code
-  jobId: string;                           // idempotency key
-  source: { kind: "s3" | "file" | "http"; uri: string; etag?: string };
-  format: "csv" | "xml" | "json" | "jsonl";
-  tenant: string;
-  mode: "full" | "delta";
-  attempt: number;
-};
-```
-
-Validate the envelope with the same Standard Schema port used for rows — the one place Zod's
-ergonomics are worth the cost, since it runs once per job.
-
-### Ingress adapters
-
-| Trigger | Adapter notes |
-|---|---|
-| HTTP upload / webhook | Stream straight to object storage, then enqueue a job. Never hold the upload in the worker. |
-| SQS / BullMQ / Redis Streams | Visibility timeout + heartbeat. Native DLQ. Simplest correct option. |
-| Kafka | Ordering per partition, replay, high fan-in. See the trap below. |
-| S3 / R2 event notification | Object lands → event → job. Fully hands-off ingest. The nicest UX. |
-| Cron poll | List a prefix, diff against processed etags, enqueue. Fallback when no events exist. |
-
-### Trap: long jobs vs. consumer liveness
-
-**This is the bug every ingest service ships at least once.** A 40 GB feed takes minutes to
-hours. Every queue system assumes handlers are fast:
-
-- **SQS** default visibility timeout is 30 seconds. Exceed it and the message is redelivered
-  *while you're still processing it*. Two workers, same feed, duplicate everything.
-- **Kafka** kicks a consumer out of the group if it doesn't poll within `max.poll.interval.ms`
-  (default 5 min). Rebalance mid-job, partition reassigned, work lost and redone.
-
-The fix is the same in both cases: **decouple consuming from processing.** The consumer loop does
-nothing but hand the job to a bounded worker pool and immediately return to polling. Kafka:
-`pause()` the partition while processing, `resume()` after, commit offsets only on completion.
-SQS: renew visibility from a heartbeat timer on the `Lease`.
-
-This is why `Lease.heartbeat()` is in the port and not an implementation detail.
-
-### At-least-once is the only delivery guarantee you get
-
-- **Job-level dedupe** — `jobId` + source `etag` in a `processed_jobs` table, checked before work.
-- **Row-level idempotency** — hash of the normalised row, upsert on conflict. Already in the
-  design for change detection; delivery semantics make it mandatory rather than nice-to-have.
-- **DLQ after N attempts** with the reason. A poison feed must not block the queue forever, and
-  it must not be silently dropped either.
-
-### Backpressure upstream
-
-Extend backpressure to job intake too: a fixed-size worker pool, prefetch limited to pool
-capacity. `Promise.all` over jobs is the same bug as `.text()` over a file, one level up.
-
-### Outbound events
-
-Emit `ingest.started` / `progress` / `completed` / `failed` to the same bus. Costs nothing, makes
-the service composable, and an SSE frontend becomes another subscriber rather than a special case
-wired into the pipeline.
+- **A long job outlives a queue's liveness assumptions.** A 40 GB feed takes minutes to hours; SQS
+  redelivers after 30 seconds by default and Kafka evicts a consumer that stops polling. Consuming
+  and processing have to decouple, or two workers import the same feed at once.
+- **At-least-once is the only delivery guarantee on offer**, so a redelivered job must be cheap.
+  `run()` reads a feed whole or not at all, so a restart is a full re-import — dedupe on the job's
+  identity before starting, and make the rows idempotent. Row-level idempotency is already in this
+  design for change detection; delivery semantics make it mandatory rather than nice.
+- **Never put the payload on the queue, put the pointer.** Kafka's default max message size is
+  ~1 MB and a feed is gigabytes.
 
 ---
 
-## Ports and adapters
+## One port, four callbacks
 
-| Port | Adapter | Built? |
+This started as a ports-and-adapters design and ended somewhere simpler, by deleting things rather
+than by planning to. **`SourceReader` is the only interface `run()` takes.** Everything else it
+takes is a function:
+
+| Seam | Shape | Why not a port |
 |---|---|---|
-| `SourceReader` (http) | global `fetch` — undici's queue is bounded, so this is 74 lines | yes |
-| `SourceReader` (file) | `Readable.toWeb(createReadStream(p))`, and ranges come free | yes |
-| `SourceReader` (s3) | `@aws-sdk/client-s3` + `Range` header | no |
-| `JobIngress` (kafka) | `kafkajs` or `confluent-kafka-javascript` | no |
-| `JobIngress` (queue) | `ioredis` / BullMQ | no |
-| `Store.upsertBatch` | `node:sqlite`, or `better-sqlite3` | example only |
-| `Server.serve` | `node:http`, bridged to `Request`/`Response` by `fixtures/src/serve.ts` | fixtures only |
-| `WorkerPool` | `node:worker_threads` | no |
-| `Hasher` | `node:crypto`, or a 53-bit non-crypto hash where a collision costs a missed update | example only |
+| `source` | `SourceReader` | **the one real port** — two methods, two live adapters, and a third would fit |
+| `parse` | `(bytes, ctx) => ReadableStream<Raw>` | four parsers, one signature, no shared state to name |
+| `normalize` | `(raw) => unknown` | one function per feed shape |
+| `sink` | `(batch, ctx) => void \| Promise<void>` | one function per destination |
+| `logger` | `Logger` | an interface, but the caller's, and `noopLogger` is the whole of the default |
 
-Everything crossing a port boundary is a **Web Stream**, so the seam is free.
+Two `SourceReader` adapters are built — [http over global `fetch`](packages/sources/src/http.ts),
+74 lines because undici's queue is already bounded, and [file over
+`Readable.toWeb(createReadStream(p))`](packages/sources/src/file.ts), where ranges come free. Both
+live in `@gristmill/sources`, because the split that matters is dependency weight rather than
+adapter count: neither has a dependency, and `fetch` and `node:fs` are both already there. An
+adapter that drags a real SDK in would get its own package.
 
-Both built adapters live in `@gristmill/sources`, because the split that matters is dependency
-weight, not adapter count: neither has one, and `fetch` and `node:fs` are both already there. S3
-gets its own package when it lands — nobody should install the AWS SDK to read a file.
+Everything crossing the `SourceReader` boundary is a **Web Stream**, so that seam is free.
 
-Two notes that actually bite:
+**A sink is where the data becomes somebody's problem, and it is one line wide.** `run()` awaits
+it, so anything the sink waits on holds the feed back — that is the whole contract, and it is what
+makes the destination genuinely swappable. The two that exist prove the range: [SQLite, one
+transaction per batch](examples/basic/src/lib/store.ts) and [JetStream, one ack per
+row](examples/queue/src/lib/publisher.ts). A queue, an HTTP API, another file — same seam, no new
+interface, and no opinion from this package about which client you use to reach it.
 
-- **The S3 adapter is the one with real work in it.** `@aws-sdk/client-s3` needs a `Range` header
-  per read and its own multipart handling. Budget more code than the port's shape suggests.
-- **Kafka client choice is an install-time decision, not a preference.** `kafkajs` is pure JS and
-  installs anywhere; `confluent-kafka-javascript` wraps librdkafka natively, which is faster but
-  drags in a prebuilt binary per platform and a compiler when there isn't one. Default to
-  `kafkajs`, and pay the native binding only once throughput actually demands it.
+Three interfaces were specified here and later cut, all for the same reason — no caller:
+
+- `JobIngress` and `Lease` — the consumer's service, not the library's. See *Where the library
+  stops*.
+- `EventPublisher` — `started`, `completed` and `failed` are just `run()` returning or throwing,
+  and `progress` is already emitted by metrics at 1/s through `logger`, which a caller can replace
+  wholesale. A typed event union would be nicer to subscribe to than matching `msg === "progress"`,
+  but nobody is subscribing, and five lines of caller-side adapter beat guessing the shape.
+- `WorkerPool` — `validateBatch` is a synchronous pure loop, so it is the one stage worth moving to
+  `node:worker_threads`. Measured, it is 5% of a run against the sink's 85%, and every batch would
+  cross the thread boundary by structured clone in both directions. The main thread is waiting on
+  I/O, not saturated.
 
 ---
 
 ## Pipeline
 
 ```
-JobIngress -> lease -> SourceReader.open(ref, range?)
+SourceReader.open(ref, range?)
   -> chunk      (chunkBytes, default 64 KiB — counted here, so wire bytes)
   -> decompress (gzip by its magic bytes; deflate only if named)
   -> parse      (incremental CSV / XML)    ->  raw rows
   -> batch   (1000 rows)
   -> normalize                          ->  plain objects
   -> validate (per batch)               ->  Product[] + Issue[]
-  -> sink (one txn)
-  -> EventPublisher.emit(progress)      (throttled)
-  -> lease.ack()
+  -> sink (one txn, awaited — this is what holds the read back)
+  -> logger.info("progress")            (throttled to 1/s by metrics)
 ```
+
+`open()` at the top and `sink` at the bottom are the whole of it. A caller decides what put a
+`ref` in front of this and what happens after it returns.
 
 `run()` returns a `Report`: rows, bytes, per-stage timings, issue counts and a bounded sample.
 Fetch time is clamped so a read still in flight across a flush isn't billed to it — billing it
@@ -469,13 +439,28 @@ Allocating a node per element is what cost the memory, on any engine.)
 
 ### Bounded memory needs a source that can be slowed down
 
-Everything above holds while the sink is fast. Put a real writer behind it — SQLite, one
-transaction per batch, `examples/basic/src/sqlite.ts` — and the flat line survives only because a
-consumer can slow the response down. Read demand has to reach the socket; where it doesn't, bytes
-pile up ahead of a slow sink and peak RSS scales with feed length again, however the reader is
-written. That is the property Node was picked for and the reason this project moved here from the
-runtime it was written on — `git log` has the comparison. The finding that outlived it: a
-`SourceReader` cannot fix bytes arriving faster than anyone asked for them.
+Everything above holds while the sink is fast. Put a real writer behind it and the flat line
+survives only because a consumer can slow the response down. Read demand has to reach the socket;
+where it doesn't, bytes pile up ahead of a slow sink and peak RSS scales with feed length again,
+however the reader is written. That is the property Node was picked for and the reason this project
+moved here from the runtime it was written on — `git log` has the comparison. The finding that
+outlived it: a `SourceReader` cannot fix bytes arriving faster than anyone asked for them.
+
+**`examples/basic/src/sqlite.ts` is not the evidence for this, though it was taken for it.**
+`node:sqlite`'s `DatabaseSync` is synchronous: it blocks the event loop rather than yielding it, so
+no read could have happened during a batch whether or not read demand propagates. A sink that never
+awaits cannot demonstrate a pipeline that waits for its sink.
+
+The evidence is two things. `pipeline.test.ts` asserts the property directly — an awaiting sink and
+a source that counts what has been pulled out of it, with read-ahead bounded to the one chunk each
+`counted` and the parse pipes hold. [`examples/queue`](examples/queue) is the caller behind it: a
+JetStream publish per product, so the sink is 85% of the run, and peak RSS is 368 / 389 / 389 MB
+across 50k / 200k / 800k rows. Flat across 16x with the broker setting the pace.
+
+**Gzip is the exception, and it is measured.** `DecompressionStream` pulls its input whether or not
+anyone reads its output, so `pipeThrough` lets the source run at full speed behind a stalled sink —
+about +40 MB of RSS per doubling of the *compressed* size, and a failed run that still downloads
+100% of the feed. [ROADMAP feature 7](docs/ROADMAP.md) has the tables and the test that pins it.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
 `@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
@@ -654,7 +639,7 @@ Each one checked against the compiler or a stopwatch, not taste.
 Print at the end of every job: rows/sec and MB/sec; peak RSS (must stay flat across 1 GB / 10 GB /
 40 GB input); time-to-first-row, which is the streaming health check and must be taken at the
 first *row*, not the first batch; % time in fetch vs parse vs normalize vs validate vs write; and
-redelivery rate plus DLQ depth once a queue exists.
+redelivery rate plus DLQ depth, if the caller wrapping this has a queue.
 
 ---
 
@@ -664,15 +649,20 @@ In rough dependency order. Each is a phase, not a sprint.
 
 1. **Re-benchmark properly, with repeats.** The tables above are single runs taken to confirm the
    pipeline works, not careful measurements. The rankings held; the numbers deserve better.
-2. **`SourceReader` S3 adapter.** `GetObject` is the whole of what `run()` asks for. The port
-   already takes a range, and still nothing calls it with one.
-3. **`JobIngress` port and one queue adapter.** Heartbeat, retry, DLQ.
-4. ~~**JSONL parser**~~ — built. `jsonlRows` is 30 lines that share nothing with `jsonRows`, and
-   still no feed sends one; the roadmap's feature 9 says why it was built anyway.
-5. **Kafka adapter.** Pause/resume, offset commit on completion.
-6. **SSE frontend** as an `EventPublisher` subscriber — not wired into the pipeline, just another
-   subscriber. `fixtures/src/serve.ts` is the `node:http` bridge to reuse.
-7. **Workers**, if and only if profiling says the main thread is saturated.
+2. **Drive `DecompressionStream` by hand**, so a gzipped feed backpressures like a plain one. The
+   only measured defect in a hard constraint. One attempt deadlocked, so the size is unknown.
+3. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
+   it was built anyway.
+4. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
+   `examples/queue`. The sqlite example never showed it; see "Bounded memory" above.
+5. ~~**`JobIngress`, a Kafka adapter, an SSE frontend**~~ — cut, not deferred. They describe the
+   service a caller builds *around* this library. See "Where the library stops".
+6. ~~**`EventPublisher`, a `WorkerPool`**~~ — cut. `logger` already carries throttled progress and
+   the caller can replace it wholesale; validation is 5% of a run against the sink's 85%, so there
+   is nothing for a worker to win. See "One port, four callbacks".
+
+Which leaves one open item, and it is a defect rather than a feature. That is the honest state of
+the design: it is done, apart from gzip.
 
 ---
 

@@ -4,9 +4,11 @@ Feature by feature, in the order they should land. [DESIGN.md](../DESIGN.md) is 
 and when. One section per feature: what it is, why now, where it goes, and the check that says
 it's done.
 
-Ordering rule: **anything a real feed needs before anything a service needs.** Tier 1 is now done,
-so the pipeline reads a real feed: any transport, any encoding, gzipped or not, behind auth. Tier 2
-is what a 40 GB one needs. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
+Ordering rule: **anything a real feed needs before anything a service needs.** Tier 1 is done, so
+the pipeline reads a real feed: any transport, any encoding, gzipped or not, behind auth. Tier 2 is
+done too, and it asked the other half of the question — not "can we read 40 GB" but "can we write
+it somewhere slow without buffering it first." Tier 3 is gone entirely — everything that used to
+sit there was cut rather than deferred, and *Deliberately not doing* has each with its reason.
 
 Second rule, learned twice and then a third time in feature 4: **no port without a caller.** A
 plausible interface built ahead of its consumer is not progress, it is an untested guess that reads
@@ -16,33 +18,36 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 209 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| `run()` pipeline, batching, metrics, issue reporting | done, 238 tests green — gzip unzips itself, and `RunReport` carries the source stat |
 | CSV + XML + JSON + JSONL parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
-| S3, ingress, events | not started |
-| JSONL | done, and still with no caller — feature 9 has the entry, including what it cannot detect |
+| Backpressure to an async sink | done, and asserted — [`examples/queue`](../examples/queue) is the caller that proved it |
+| Ingress, events, workers | **cut from the plan**, not pending — see *Deliberately not doing* for each |
 
-Two corrections worth recording, because both were believed otherwise:
+Three corrections worth recording, because all three were believed otherwise:
 
 - `run()` **never passes a range.** The `SourceReader` range parameter, `SourceStat.acceptsRanges`
   and `RangeUnsupported` remain a port with no caller. `fileSource` and `httpSource` both implement
-  and test ranges that nothing in the pipeline asks for; S3 (feature 6) is the first thing that
-  might.
+  and test ranges that nothing in the pipeline asks for, and now nothing on this roadmap will.
 - The encoding / `decompress` / file-source work described in an earlier session **was not in this
   tree**. No commit, no stash, no recoverable blob. All three have since been rebuilt from scratch,
   as features 1 to 3.
+- **The sqlite example was never the backpressure proof it was taken for.** `node:sqlite`'s
+  `DatabaseSync` is synchronous, so it blocks the event loop rather than yielding it. A sink that
+  never awaits cannot show whether the pipeline keeps reading across an await. Feature 6 is where
+  that got answered.
 
 ---
 
-## Tier 1 — read the feeds that exist (days)
+## Tier 1 — read the feeds that exist — **done**
 
 Sized against 16 real affiliate providers (Awin, Bol, Rakuten, TradeTracker, Partnerize,
 Skimlinks, Google Merchant). The parsers already handle every one of their XML/CSV *shapes*. Every
-remaining failure is transport or decode.
+remaining failure was transport or decode.
 
 ### 1. File `SourceReader` — **done**
 
@@ -55,8 +60,7 @@ Two things the plan did not say, both found while building it:
   stream, and a ranged read of zero bytes looks exactly like a feed that finished.
 - **`@gristmill/adapter-file` was never created.** The split that matters is dependency weight,
   not adapter count: `fetch` and `node:fs` are both already there, so `adapter-fetch` became
-  `@gristmill/sources` and holds both. S3 still gets its own package — nobody should install the
-  AWS SDK to read a file.
+  `@gristmill/sources` and holds both.
 
 ### 2. `encoding` on the parsers — **done**
 
@@ -101,34 +105,11 @@ format.
   `content-encoding: gzip`, so `fetch` undid it before the pipeline saw a byte — that is HTTP
   transport gzip, not the `.csv.gz` *object* this feature is for, and asserting on it would have
   proved only that undici decompresses. `gzip=1` now serves the object and `gzip=transport` keeps
-  the old behaviour, so both halves of the distinction are reachable. Core's own tests still build
-  gzipped bytes in memory, where its other source fakes live; the HTTP round trip is asserted in
-  `packages/sources` and demonstrated by `example:gzip` (250k rows, 7.5 MB on the wire against
-  52.9 MB plain).
+  the old behaviour, so both halves of the distinction are reachable.
 - **The trade is `chunkBytes`.** The cap is applied to wire bytes, so `parse` receives whatever
   they inflate to — around 5x on a text feed, which DESIGN's size sweep prices at ~16 MB of RSS.
-  Moving the cap after the decompressor would restore it and cost the pull-source timing that
-  keeps `fetch` and `parse` separable. Not worth it until a measurement says otherwise.
-- **A compressed feed is the one place RSS stops being a horizontal line.** `DecompressionStream`
-  pulls its input whether or not anyone is reading its output, so the source drains at full speed
-  and hard constraint 2 bends. Measured, fixture compressing in a child process, slow sink:
-
-  | wire | plain RSS | wire | gzip RSS |
-  |---|---|---|---|
-  | 170 MB | 269 MB | 24 MB | 224 MB |
-  | 691 MB | 269 MB | 96 MB | 322 MB |
-  | 1386 MB | 269 MB | 386 MB | 426 MB |
-
-  Plain is flat across an 8x range. Compressed grows about +40 MB per doubling of the *compressed*
-  size — sublinear, so a 4 GB `.csv.gz` extrapolates to ~560 MB rather than to the whole file.
-  Survivable, and worth knowing before someone reads constraint 2 and believes it here.
-- **A failed run still downloads the rest.** Same cause. With the real CSV parser and a sink that
-  throws on the first batch, a plain source is cancelled after 0.7% and a gzipped one reads 100% —
-  the cancel arrives after the drain has already finished it. Not a leaked socket, but the bytes
-  are paid for. Fixing either of these means driving `DecompressionStream` by hand instead of
-  `pipeThrough`; one attempt deadlocked, so the size of that job is unmeasured.
-- **Both failure modes are covered:** a truncated member fails the run rather than ending early,
-  and asking for gzip on already-decoded bytes fails immediately.
+- **Gzip is where hard constraint 2 bends**, and it is the one place backpressure does not hold.
+  See feature 7 — it is now a tracked defect with a test pinning it, not a footnote.
 
 ### 4. HTTP source, for servers in the wild — **`headers` done, the rest deferred**
 
@@ -147,7 +128,8 @@ in five lines.
 - **HEAD → ranged-GET on 405.** `open()` returns its own stat, so an import never issues a HEAD.
   Only `stat()` does, and its caller is the unbuilt cron poller.
 - **Map 304 to "no work".** Unreachable: nothing sends `if-none-match`. `SourceRef` carries only
-  `etag`, which becomes `if-match`. The poller that would want the other header is feature 7-ish.
+  `etag`, which becomes `if-match`. The poller that would want the other header is the caller's,
+  which is why this stays deferred rather than becoming a feature with a number.
 - **429/503 as a retryable error.** *Nothing retries.* A `RetryableError` with no retry loop is
   `RangeUnsupported` again under a new name.
 
@@ -159,165 +141,176 @@ Build all three together with the poller, against a fixture that can 405 a HEAD 
 `run()` learned the etag and size from `open()`, logged them, and dropped them. A caller cannot
 skip an unchanged feed without them. `RunReport` now ends with `source: SourceStat`. Two lines.
 
-### 5. JSON parser — **done**
+### 5. JSON and JSONL parsers — **done**
 
 `packages/parsers/src/json.ts`. `jsonRows(bytes, { path })` reads a wrapped array —
 `{"total":100,"products":[…]}` — which is the shape a JSON feed actually ships. 450k rows/s and
-181 MB/s; `bench:memory json` holds peak RSS at 130 MB for 200k rows and 146 MB for 1.2M, so the
-sweep is flat where it matters. DESIGN.md has the table and the reasoning; what the plan did not
-say:
+181 MB/s. `jsonlRows` is 30 lines beside it and shares none of them. DESIGN.md has the tables; what
+the plans did not say:
 
-- **This is the format that had callers, and the roadmap had the wrong one.** Feature 9 planned
-  JSONL off a count of "3 JSON providers". Two of the three ship a wrapped array and the third is
-  not a feed at all — it is a paginated API. Nothing sends newline-delimited JSON.
+- **JSON is the format that had callers, and the roadmap had the wrong one.** JSONL was planned off
+  a count of "3 JSON providers". Two of the three ship a wrapped array and the third is not a feed
+  at all — it is a paginated API. Nothing sends newline-delimited JSON; JSONL was built anyway,
+  deliberately, because a parser is not a port — it has no second implementation to guess at, and
+  being wrong costs 30 lines.
 - **Never parse, only split.** The scanner tracks string state and nesting depth and hands each
   element's span to `JSON.parse`. Measured at 60% of `JSON.parse` over the whole buffered
   document, so a hand-written value parser plays for 1.66x against V8's C++ one. `stream-json`,
-  the library for this, is 15x slower than splitting — it tokenises what only needs cutting.
-- **The default was built, measured failing, and deleted.** "First array in the document" reads
-  `{"errors":[],"products":[…]}` as zero rows and reports success. `path` is now required unless
-  the document *is* the array, and an object without one throws before reading a row.
-- **A truncated array fails the run.** A bad element skips like a bad CSV row — `{"id":"1",}` is
-  brace-balanced, so the scanner stays positioned — but nesting that never closes has nothing to
-  resync to, and a half-downloaded feed must not look like a short one.
-- **`bench:parsers` and `bench:memory` now take a format**, because building a 97 MB XML fixture
-  to run the JSON table wastes a minute per run.
+  the library for this, is 15x slower — it tokenises what only needs cutting. JSONL is already at
+  its ceiling: 667k rows/s streaming against 648k buffering the whole file, a 3% spread.
+- **The `path` default was built, measured failing, and deleted.** "First array in the document"
+  reads `{"errors":[],"products":[…]}` as zero rows and reports success.
+- **Truncation is not a parser problem.** JSONL has no envelope, so every prefix ending at a line
+  boundary is a valid document — but CSV has the identical hole and answers worse, padding a cut
+  row to the header and emitting it silently. The check that covers all four is above the parser:
+  bytes read against `SourceStat.size`, both already on `RunReport` since 4b. `run()` makes it and
+  throws `TruncatedRead`. It does not fire for `httpSource` at all — undici rejects a short body
+  with `terminated` first — but it catches `fileSource`, where a 300k-row feed appended to mid-read
+  imported 600k rows and one truncated mid-read imported 78,632 of 300,000. Both were clean
+  successes before.
+- **Resync has to drop what it is holding.** `maxRowChars` resyncs at the next newline. The first
+  version kept accumulating the abandoned line while waiting for it, so a 5 MB line reported itself
+  five times on the way past.
 
 ---
 
-## Tier 2 — survive a 40 GB feed (a week)
+## Tier 2 — write it somewhere slow — **done**
 
-### 6. S3 `SourceReader`
+The size question was never the hard one; a flat RSS line across an 8x sweep answered it in tier 1.
+The hard one is the other direction. A 40 GB feed is only survivable if the pipeline reads at the
+speed of whatever consumes it, and every sink worth having — a database, a broker, an HTTP API — is
+async and slower than the feed.
 
-`@aws-sdk/client-s3`, `HeadObject` for `stat()`, `GetObject` with a `Range` header for `open()`.
+### 6. An async sink actually holds the source — **done**
 
-- **Ranges are a port with no caller, and S3 does not change that.** `GetObject` without a `Range`
-  is the whole of what `run()` asks for. Implement the range parameter here because the interface
-  has it, or leave it throwing — but do not build it believing something calls it.
-- **Budget more than the port suggests** — the SDK's stream type, retry config and credential chain
-  are the work, not the two calls.
-- **Done when:** an `example:s3` differs from `example:csv` by one import and one line, the way
-  `example:file` does. Exercised over MinIO or R2.
-- **Size:** ~80 lines, one dependency, and the first one in a non-example package.
+Two pieces, and only together:
 
----
+**The assertion**, in `packages/core/src/pipeline.test.ts` — no broker, no docker, runs in
+`node --test` with the rest. A sink that awaits, and a source that counts what has been pulled out
+of it. The property is that *bytes read do not grow while the sink is awaiting*:
 
-## Tier 3 — become a service (weeks, and only on demand)
+- Read-ahead across a sink `await` is bounded — `counted` and each pipe in `parse` hold one chunk
+  each, so it is a small constant and not zero. A broken chain drains the rest of the source during
+  the sleep, which is unbounded, so the two are never close.
+- The first batch costs only its share of the source. 500 rows of 2000 is a quarter of the feed,
+  and a quarter of the chunks is what it reads.
 
-Nothing here is needed to import a feed. Build when a consumer exists, not before. The port
-types this tier implements live in DESIGN.md, not in code — each lands with its first adapter.
+**The caller**, [`examples/queue`](../examples/queue) — NATS JetStream, one message per product,
+`Promise.all` over the batch. Every `js.publish()` is a server round trip, so the sink is 85% of
+the run and the broker sets the pace. Measured across a 16x range:
 
-### 7. `EventPublisher` wired into `run()`
+| rows | feed | peak RSS | sink share |
+|---|---|---|---|
+| 50k | 10.4 MB | 368 MB | 81% |
+| 200k | 42.2 MB | 389 MB | 84% |
+| 800k | 170.2 MB | 389 MB | 85% |
 
-`started` / `progress` (throttled — metrics already throttles at 1/s) / `completed` / `failed`.
-Optional option, default noop. ~20 lines, and it unblocks anything that wants to watch a run.
-
-Two things the port does not admit to, both found by reading it rather than planning against it:
-
-- **Every `IngestEvent` carries a `jobId` and `run()` has none.** It takes a `SourceRef`, not a
-  job. So this is not one option but two, and the second one — an identifier `run()` never uses for
-  anything of its own — only makes sense once feature 8 hands it one. Until then a caller with a
-  `jobId` already has somewhere to put it: its own `EventPublisher` wrapper.
-- **`emit` returns a Promise**, so a progress event on the batch path is an await in the hot loop.
-  Metrics' 1/s gate is a `log`-only branch inside `observe`, not something a second consumer can
-  reuse — wiring events means lifting that gate out or writing a second one.
-
-### 8. `JobIngress` + one queue adapter
-
-Redis Streams or BullMQ first: native DLQ, simplest correct lease. The whole point is
-[DESIGN.md's liveness trap](../DESIGN.md#trap-long-jobs-vs-consumer-liveness) — consume and process
-must decouple, heartbeat must renew the lease mid-job. Needs a `processed_jobs` dedupe table
-alongside it, or at-least-once delivery imports the same feed twice.
-
-A redelivered job restarts from zero — `run()` reads a feed whole or not at all, so the dedupe
-table is the only thing standing between at-least-once delivery and a doubled import.
-
-### 9. JSONL parser — **done, and still with no caller**
-
-`packages/parsers/src/jsonl.ts`. `jsonlRows(bytes, opts)` — no `path`, no array, no depth: buffer,
-split on `"\n"`, `JSON.parse` each line, with CSV's `maxRowChars` and `onSkip` policy and
-`jsonRows`' `JsonRow` type. 30 lines, as the estimate said, and it shares no code with `jsonRows`.
-
-**The rule this file states three times was overruled deliberately, not forgotten.** Not one of
-the 16 providers sends newline-delimited JSON. What makes it a different case from
-`RangeUnsupported` is that a parser is not a port: it has no second implementation to guess at and
-no interface anyone has to fit, and `run({ parse })` already takes any function of this shape. It
-was built because it was asked for, at a size where being wrong costs 30 lines. `IngestJob.format`
-lists `"jsonl"` again — which reverses the note in feature 5, and is still not a caller.
+Flat, and every published row is in the stream at all three sizes.
 
 Four things the plan did not say:
 
-- **A truncated download is undetectable, and the parser accepts it.** This was the open decision
-  and it is the format's real defect: JSONL has no envelope, so every prefix ending at a line
-  boundary is itself a valid document. A cut mid-line calls `onSkip`; a cut *on* a newline is an
-  ordinary short success. Demanding a trailing newline does not fix it — it rejects the feeds that
-  legitimately omit one and still reads a boundary-aligned cut as complete — so the weaker rule
-  stands: no trailing newline still ends in a row. **But "JSONL is the weak one" is wrong.** CSV
-  has the identical hole and answers worse: a truncated CSV row is padded to the header and
-  emitted as a row, silently, with no `onSkip` at all. XML and JSON catch truncation only because
-  each has a closing token to miss. The check that covers all four is above the parser — bytes
-  read against `SourceStat.size`, both already on `RunReport` since 4b. `run()` now makes it,
-  throwing `TruncatedRead` — which cost `httpSource` its `content-length` on any body carrying a
-  `content-encoding`, since `fetch` decodes those and the stated length then counts bytes nobody
-  receives. Unknown beats wrong: that is the number the read is held to.
+- **The sqlite example proves less than it looks like it does.** It was the reason this seemed
+  already covered. `DatabaseSync` is synchronous — it blocks the loop instead of yielding it, so no
+  read could have happened during it whether or not backpressure works. The example is still worth
+  having for idempotent upserts; it is just not evidence for this.
+- **The broker choice was not between the two candidates.** Kafka or Pub/Sub was the question;
+  NATS JetStream was the answer, on the stated axis of lightest docker-compose setup. A 41 MB image
+  idling at 4 MB of RSS against Kafka's ~450 MB image and ~1 GB JVM, and a 1 MB pure-JS client
+  against a librdkafka binding with a prebuilt binary per platform.
+- **`@google-cloud/pubsub` would have hidden the property under test.** It auto-batches in memory,
+  so `publish()` can resolve before the server has seen anything. A sink that does not really wait
+  cannot demonstrate a pipeline that waits for its sink.
+- **`kafkajs` is dead** — last publish February 2023, and DESIGN.md used to recommend it. The
+  maintained client is `@confluentinc/kafka-javascript`, a native binding, which reverses the
+  install-time calculus that recommendation was making. DESIGN no longer names any broker client
+  at all: picking one is the sink author's call, and the sink is one line wide. The comparison
+  that settled *this example* lives in [its own README](../examples/queue/README.md).
 
-  **Measured after building it, and it does not fire for `httpSource` at all.** undici rejects a
-  body short of its `content-length` with `terminated` before the check is reached, and clamps a
-  long one to the stated length, so `bytes === size` there by construction; a chunked feed states
-  no size. What it does catch is `fileSource`, where `statOf` runs once at open and the read lasts
-  as long as the import: a 300k-row feed appended to mid-read imported 600k rows, and one
-  truncated mid-read imported 78,632 of 300,000 — both clean successes before, both now
-  `TruncatedRead`. That is the case worth having, plus every future source that ends a stream
-  politely. It costs `parse` an implicit contract: a parser that closes before EOF now fails the
-  run. All four drain, including a JSON document with `"meta"` after the rows array and an XML
-  one with a sibling block after the items.
-- **It is already at its ceiling, which `jsonRows` is not.** Measured: 667k rows/s against 648k
-  for buffering the whole file and splitting it in memory — a 3% spread, i.e. nothing. `jsonRows`
-  reaches 60% of `JSON.parse` over the buffered document and the gap is the envelope walk; here
-  both arms do the identical work, so streaming is free. The sketch's 686k holds (667k best-of-3,
-  in a run where `jsonRows` measured 447k on the same rows). `bench:memory jsonl` is flat: 128.7,
-  129.8 and 137.2 MB across 200k → 1.2M rows.
-- **No library candidate exists to lose to.** `stream-json` ships a JSONL parser and it is the
-  same tokeniser priced at 25x slower in the JSON table; nothing else streams NDJSON without
-  buffering it. When the split is `indexOf("\n")` there is nothing to delegate.
-- **Resync has to drop what it is holding.** `maxRowChars` resyncs at the next newline, which
-  `jsonRows` cannot do — a newline is a real landmark here. The first version kept accumulating
-  the abandoned line while waiting for that newline, so a 5 MB line reported itself five times on
-  the way past. Held bytes of a line already given up on are dead; `drain` now discards them.
+### 7. Gzip drains past the sink — **known, pinned, unfixed**
 
-**No example, on purpose.** `examples/basic/src/json.ts` would differ by one import and the
-deletion of `path` — the diff those files exist to show is already shown by `example:file` and
-`example:gzip`. A fourth near-identical script proves nothing the parser tests do not.
+The one hole in feature 6, and it predates it. `DecompressionStream` pulls its input whether or not
+anyone reads its output, so `pipeThrough` lets the source run at full speed behind a stalled sink.
+Two consequences, both measured:
 
-### 10. Kafka adapter
+- **RSS stops being a horizontal line.** Fixture compressing in a child process, slow sink:
 
-Only if fan-in or replay is actually required; a queue covers everything else. `kafkajs` by
-default — `confluent-kafka-javascript` is faster, but wraps librdkafka natively and drags a
-prebuilt binary per platform in with it. Pay that only once throughput demands it.
+  | wire | plain RSS | wire | gzip RSS |
+  |---|---|---|---|
+  | 170 MB | 269 MB | 24 MB | 224 MB |
+  | 691 MB | 269 MB | 96 MB | 322 MB |
+  | 1386 MB | 269 MB | 386 MB | 426 MB |
 
-### 11. SSE frontend
+  About +40 MB per doubling of the *compressed* size — sublinear, so a 4 GB `.csv.gz` extrapolates
+  to ~560 MB rather than to the whole file. Survivable, and worth knowing before someone reads
+  constraint 2 and believes it here.
+- **A failed run still downloads the rest.** With a sink that throws on the first batch, a plain
+  source is cancelled after 0.7% and a gzipped one reads 100% — the cancel arrives after the drain
+  has already finished it. Not a leaked socket, but the bytes are paid for.
 
-An `EventPublisher` subscriber, never wired into the pipeline.
-[serve.ts](../packages/fixtures/src/serve.ts) is the `node:http` bridge, but it lives in
-`@gristmill/fixtures` — a private package every consumer takes as a devDependency, because its job
-is to generate fake feeds. Move it before depending on it at runtime; do not make a product feature
-import the test rig.
+`pipeline.test.ts` now pins this rather than leaving it in prose: *"a gzipped source drains past
+the sink"* asserts the whole source is read by the first batch, and its message says to delete it
+and this section if that ever stops being true. It also serves as the negative control for feature
+6's test — same source, same shape, opposite answer.
+
+**Fixing it means driving `DecompressionStream` by hand instead of `pipeThrough`.** One attempt
+deadlocked, so the size of that job is unmeasured. Do it when a compressed feed is large enough
+that ~560 MB matters, or when paying for a cancelled download's bytes does.
+
+---
+
+## Tier 3 — there isn't one
+
+It had four features and the heading "become a service". All four are gone: three because they
+described somebody's deployment rather than this library, and the fourth because the thing it
+would have added already exists under another name. *Deliberately not doing* has each with its
+reason.
+
+**The feature list is finished.** What is left is one measured defect, above.
 
 ---
 
 ## Deliberately not doing
 
-- **Workers.** Validation is CPU-bound and pure, so it is the natural thing to move — but the
-  pipeline has never been profiled as main-thread-saturated. Build only if it is.
+- **S3 `SourceReader`.** Removed from the plan rather than deferred. `GetObject` without a `Range`
+  is the whole of what `run()` asks for, so the adapter's value was always the range parameter —
+  and ranges are still a port with no caller. The real work is the SDK's stream type, retry config
+  and credential chain, which is a lot of budget for a wrapper around one call. **A presigned URL
+  is HTTP, and `httpSource` reads one today**, so a bucket is already reachable without any of it.
+  Build the adapter when something needs what a presigned URL cannot give — an IAM credential
+  chain, or a range — and expect the SDK to be the job.
+- **A `WorkerPool`.** `validateBatch` is a synchronous pure loop, so it is the one stage in the
+  pipeline worth moving to `node:worker_threads`. Measured, it is **5% of a run against the sink's
+  85%** — the main thread is waiting on I/O, not saturated — and every batch would cross the thread
+  boundary by structured clone in both directions, 1000 objects out and 1000 back. That is very
+  likely dearer than the 75 ms on offer. Build only if a profile says otherwise, and measure the
+  clone before believing the win.
+- **`EventPublisher`.** Cut because three of its four events are not events. `started` is the
+  caller calling `run()`, `completed` is `run()` resolving with a `RunReport`, and `failed` is it
+  rejecting. Only `progress` is real, and metrics already emits it at 1/s through `logger` — which
+  `run()` takes as an option, so a caller replaces it wholesale and forwards `msg === "progress"`
+  wherever it likes. A typed `IngestEvent` union would be nicer to subscribe to than matching on a
+  string, but nothing subscribes, and five lines of caller-side adapter beat guessing the shape.
+  It also dissolves the two problems recorded against building it: `Logger` methods return `void`,
+  so no await lands in the hot loop, and the `jobId` stays in the caller's closure where it belongs.
 - **Zip sources.** One provider (Partnerize). Zip's central directory is at the *end*, so streaming
   it is a real project, not a `pipeThrough`. Unzip in the fetcher, or accept a temp file.
 - **FTP.** One provider (Rakuten). A sync job that lands the file in object storage is less code
-  than an FTP `SourceReader`, and keeps the source list at the two that exist plus S3.
+  than an FTP `SourceReader`, and keeps the source list at the two that exist.
 - **Lenient XML.** Malformed input fails the run, on purpose. Resuming past it — logging N issues
   and keeping the rest of the catalogue — is a policy change on live feeds, and it should be an
   explicit option someone asks for, not a default.
 - **Delimiter auto-detect.** Pin `delimiter` per feed. Detection guesses wrong on one file and
   silently reshapes a catalogue.
+- **`JobIngress`, a queue consumer, a Kafka adapter, an SSE frontend.** Cut, not deferred — they
+  were features 9, 10 and 11 of a tier called "become a service". **gristmill imports a feed; it
+  does not run the service around one.** A queue consumer means specifying somebody else's leases,
+  retries and job table, and every real caller already has all three. The rule this file states
+  three times caught it in the end: those were ports whose only caller was an application nobody
+  had written, and they read like progress for months. DESIGN's *Where the library stops* has the
+  argument, and keeps the three traps a caller does still have to solve.
+- **A consumer in `examples/queue`.** Same reason, one level down. The stream's message count is
+  asked of the server at the end, which is all the example needs to say every row landed; half a
+  consumer bolted on would make the cut above look undecided.
 - **Re-benchmarking with repeats.** DESIGN.md lists it first; it changes no code and no
   ranking held only by a hair. Do it when a number is load-bearing for a decision.
 
@@ -325,6 +318,13 @@ import the test rig.
 
 ## Suggested order
 
-Tier 1 is done, and 9 was taken out of tier 3 early because it was asked for. 6 is what is left of
-tier 2. Stop there until something upstream needs 7, 8, 10 or 11, and take the rest of 4 with
-whichever of those wants a poller.
+Tiers 1 and 2 are done and tier 3 no longer exists. **The library is feature-complete for what it
+claims to do** — which is the honest reading once the service tier is gone rather than pending, and
+a smaller claim than the one this file opened with.
+
+One thing left: **feature 7**, the gzip drain. A measured defect in a hard constraint, with a test
+already pinning it, and the only open item not waiting on a caller. It goes the moment a compressed
+feed gets big enough to care.
+
+Everything else on this page now waits on somebody asking — the rest of feature 4 lands with
+whichever caller wants a poller, and the ranges nothing calls stay uncalled until something does.
