@@ -49,7 +49,7 @@ export function parseFields(spec: string): Schema {
           throw new Error(`count must be 1..${MAX_COUNT}, got: ${counted[2]}`);
         }
       }
-      const name = (b ? a! : kind).trim();
+      const name = b ? a!.trim() : kind; // `kind` is already trimmed
 
       if (!isKind(kind)) throw new Error(`unknown field kind: ${kind}`);
       if (!NAME_RE.test(name)) throw new Error(`invalid field name: ${name}`);

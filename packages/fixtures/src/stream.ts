@@ -51,11 +51,13 @@ export function checkTiers(s: Serializer, format: FormatName, opts: FeedOptions)
   if (opts.messy) need(s.messyRow, "messy", format);
 }
 
+type Tiers = { messy: number; malformed: number; broken: number };
+
 /** Broken beats malformed beats messy: one row carries one kind of damage. */
-function renderer(s: Serializer, format: FormatName, index: number, o: FeedOptions): Render {
-  if (defective(index, o.broken ?? 0, 0x1f83d9ab)) return s.brokenRow;
-  if (defective(index, o.malformed ?? 0, 0x27d4eb2f)) return need(s.malformedRow, "malformed", format);
-  if (defective(index, o.messy ?? 0, 0xc2b2ae35)) return need(s.messyRow, "messy", format);
+function renderer(s: Serializer, format: FormatName, index: number, t: Tiers): Render {
+  if (defective(index, t.broken, 0x1f83d9ab)) return s.brokenRow;
+  if (defective(index, t.malformed, 0x27d4eb2f)) return need(s.malformedRow, "malformed", format);
+  if (defective(index, t.messy, 0xc2b2ae35)) return need(s.messyRow, "messy", format);
   return s.row;
 }
 
@@ -64,9 +66,12 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
     format = "csv", delimiter, rows = 1000, bytes, from = 0, seed = 1,
     bad = 0, bps, chunk = 64 * 1024, ttfb = 0, abortAt,
     byteStart = 0, byteEnd, schema = defaultSchema(), ns,
+    messy = 0, malformed = 0, broken = 0,
   } = opts;
 
   const s = serializer(format, schema, delimiter, ns);
+  const tiers = { messy, malformed, broken };
+
   // Eagerly, so an unsupported tier fails before a byte rather than mid-body.
   checkTiers(s, format, opts);
 
@@ -113,7 +118,7 @@ export function feed(opts: FeedOptions = {}): ReadableStream<Uint8Array> {
           if (more()) {
             const row = makeRow(schema, index, seed, defective(index, bad, 0x9e3779b9));
             const rand = rng(Math.imul(index, 0x27d4eb2d) ^ seed);
-            push(renderer(s, format, index, opts)(row, emitted, rand));
+            push(renderer(s, format, index, tiers)(row, emitted, rand));
             index++;
             emitted++;
           } else {

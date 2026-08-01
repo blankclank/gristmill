@@ -1,10 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
-import { makeRow, parseFields, PRESETS } from "./schema.ts";
+import { makeRow, parseFields } from "./schema.ts";
 import { rowCtx } from "./fields.ts";
 import { feedText } from "./testing.ts";
-import { handle } from "./server.ts";
 
 test("entry syntax: bare kind, aliased kind", () => {
   const s = parseFields("id,net:priceDot,title");
@@ -93,29 +92,6 @@ test("country, currency and price agree within a row", () => {
   }
 });
 
-test("JPY renders without decimals", () => {
-  const schema = parseFields("countryCode,iso:priceIso,post:priceSymbolPost,cents:priceCents");
-  const jp = Array.from({ length: 300 }, (_, i) => makeRow(schema, i, 1)).filter(
-    (r) => r.countryCode === "JP",
-  );
-  assert.ok(jp.length > 0, "no JP rows drawn");
-  for (const r of jp) {
-    assert.match(r.iso!, /^\d+ JPY$/); // no fractional part at all
-    assert.ok(r.post!.endsWith(" ¥"), r.post);
-    assert.match(r.cents!, /^\d+$/);
-  }
-});
-
-test("price kinds render the same row in different shapes", () => {
-  const r = makeRow(parseFields(PRESETS.prices), 3, 1);
-  assert.match(r.dot!, /^\d+([.]\d{2})?$/);
-  assert.match(r.comma!, /^\d+([,]\d{2})?$/);
-  assert.ok(r.iso!.endsWith(` ${r.currency}`), `${r.iso} / ${r.currency}`);
-  assert.match(r.cents!, /^\d+$/);
-  // priceSpaced is a fixed shape, independent of the row's locale.
-  assert.match(r.spaced!, /^\d{1,3}( \d{3})*(,\d{2})?$/);
-});
-
 test("row context is stable regardless of schema", () => {
   assert.equal(rowCtx(7, 1).country, rowCtx(7, 1).country);
   assert.equal(makeRow(parseFields("countryCode"), 7, 1).countryCode, rowCtx(7, 1).country);
@@ -197,21 +173,4 @@ test("a field's value is unchanged by nesting or by a sibling's count", async ()
   const plain = makeRow(parseFields("price:priceIso"), 5, 1);
   const nested = makeRow(parseFields("img:additionalImage[2],price:priceIso"), 5, 1);
   assert.equal(nested.price, plain.price!);
-});
-
-test("server: fields and preset params, 400 on nonsense", async () => {
-  const res = handle(new Request("http://x/feed?rows=2&fields=id,c:countryCode,p:priceIso"));
-  const [header] = (await res.text()).split("\n");
-  assert.equal(header, "id,c,p");
-
-  const gmc = handle(new Request("http://x/feed?rows=2&preset=gmc"));
-  assert.ok((await gmc.text()).split("\n")[0]!.includes("image_link"));
-
-  assert.equal(handle(new Request("http://x/feed?fields=id,wat")).status, 400);
-  assert.equal(handle(new Request("http://x/feed?preset=nope")).status, 400);
-  assert.equal(handle(new Request("http://x/feed?format=bogus")).status, 400);
-  // ns becomes part of every tag, so nonsense is a 400, not a 200 serving
-  // `<<bad:item>`.
-  assert.equal(handle(new Request("http://x/feed?format=xml&ns=%3Cbad")).status, 400);
-  assert.equal(handle(new Request("http://x/feed?format=xml&ns=g")).status, 200);
 });

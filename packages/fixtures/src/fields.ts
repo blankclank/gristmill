@@ -99,14 +99,17 @@ type KindDef = { gen: Gen; bad: Gen };
 
 const amount = (rand: () => number) => Math.floor(rand() * 500_000) + 1;
 
+/** An empty separator leaves the digits alone. */
+const group = (digits: string, sep: string) =>
+  sep ? digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep) : digits;
+
 /**
  * Separators are the caller's choice, not the row's: half these kinds exist to
  * emit a shape the locale never would. JPY drops the fractional part entirely.
  */
 function render(ctx: RowCtx, minor: number, groupSep: string, decimalSep: string): string {
   const div = 10 ** ctx.decimals;
-  const whole = Math.floor(minor / div);
-  const grouped = groupSep ? String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, groupSep) : String(whole);
+  const grouped = group(String(Math.floor(minor / div)), groupSep);
   return ctx.decimals === 0
     ? grouped
     : `${grouped}${decimalSep}${String(minor % div).padStart(ctx.decimals, "0")}`;
@@ -190,7 +193,7 @@ export const KINDS = {
   priceLocale: price(PRICE.locale),
   priceCents: price(PRICE.cents),
   /** A different format every row. The torture case for coerce.ts. */
-  priceMessy: price((a) => PRICE_VARIANTS[Math.floor(a.rand() * PRICE_VARIANTS.length)]!(a)),
+  priceMessy: price((a) => pick(a.rand, PRICE_VARIANTS)(a)),
 
   availability: { gen: ({ rand }) => pick(rand, AVAILABILITY), bad: oneOf(UNKNOWN_STOCK) },
   availabilityYesNo: { gen: ({ rand }) => pick(rand, AVAILABILITY_YES_NO), bad: oneOf(UNKNOWN_STOCK) },
@@ -200,7 +203,7 @@ export const KINDS = {
       const r = rand();
       if (r >= 0.2) return pick(rand, AVAILABILITY_WORDS);
       const qty = String(Math.floor(rand() * 5000));
-      return r < 0.1 ? qty : qty.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+      return group(qty, r < 0.1 ? "" : " ");
     },
     bad: oneOf(UNKNOWN_STOCK),
   },

@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { checkTiers, feed, type FeedOptions } from "./stream.ts";
 import { serve } from "./serve.ts";
-import { serializer, isFormat, FORMATS } from "./formats.ts";
-import { defaultSchema, isName, isPreset, parseFields, PRESETS } from "./schema.ts";
+import { serializer, isFormat, FORMATS, type FormatName } from "./formats.ts";
+import { defaultSchema, isName, isPreset, parseFields, PRESETS, type Schema } from "./schema.ts";
 import { KIND_NAMES } from "./fields.ts";
 
 const USAGE = `gristmill fixture feed server
@@ -91,7 +91,8 @@ function schemaFrom(q: URLSearchParams) {
   return parseFields(PRESETS[preset]);
 }
 
-function options(q: URLSearchParams): FeedOptions {
+/** `format` and `schema` are always resolved here, so nothing downstream re-defaults them. */
+function options(q: URLSearchParams): FeedOptions & { format: FormatName; schema: Schema } {
   const format = q.get("format") ?? "csv";
   if (!isFormat(format)) throw new Error(`unknown format: ${format}`);
   return {
@@ -123,12 +124,12 @@ export function handle(req: Request): Response {
   const status = num(q.get("status"));
   if (status && status >= 400) return new Response(`forced ${status}`, { status });
 
-  let opts: FeedOptions;
+  let opts: ReturnType<typeof options>;
   let s: ReturnType<typeof serializer>;
   try {
     opts = options(q);
-    s = serializer(opts.format ?? "csv", opts.schema ?? defaultSchema(), opts.delimiter);
-    checkTiers(s, opts.format ?? "csv", opts);
+    s = serializer(opts.format, opts.schema, opts.delimiter, opts.ns);
+    checkTiers(s, opts.format, opts);
   } catch (e) {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }

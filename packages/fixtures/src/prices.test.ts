@@ -17,6 +17,28 @@ const rows = (n: number, fields: string) => {
 
 const PRICE_KINDS = ["dot", "comma", "spaced", "iso", "pre", "post", "messy"] as const;
 
+test("each price kind renders its own shape, whatever the row's locale", () => {
+  const r = rows(4, PRESETS.prices)[3]!;
+  assert.match(r.dot!, /^\d+([.]\d{2})?$/);
+  assert.match(r.comma!, /^\d+([,]\d{2})?$/);
+  assert.ok(r.iso!.endsWith(` ${r.currency}`), `${r.iso} / ${r.currency}`);
+  assert.match(r.cents!, /^\d+$/);
+  // priceSpaced is a fixed shape, independent of the row's locale.
+  assert.match(r.spaced!, /^\d{1,3}( \d{3})*(,\d{2})?$/);
+});
+
+test("JPY renders without decimals at all", () => {
+  const jp = rows(300, "countryCode,iso:priceIso,post:priceSymbolPost,cents:priceCents").filter(
+    (r) => r.countryCode === "JP",
+  );
+  assert.ok(jp.length > 0, "no JP rows drawn");
+  for (const r of jp) {
+    assert.match(r.iso!, /^\d+ JPY$/); // no fractional part at all
+    assert.ok(r.post!.endsWith(" ¥"), r.post);
+    assert.match(r.cents!, /^\d+$/);
+  }
+});
+
 test("every price kind coerces to a positive amount", () => {
   for (const row of rows(2000, PRESETS.prices)) {
     for (const k of PRICE_KINDS) {
