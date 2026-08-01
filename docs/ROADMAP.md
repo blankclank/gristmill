@@ -5,20 +5,20 @@ and when. One section per feature: what it is, why now, where it goes, and the c
 it's done.
 
 Ordering rule: **anything a real feed needs before anything a service needs.** The pipeline is
-correct and fast on a demo feed; it cannot yet read a feed that is gzipped or behind a header.
-Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
+correct and fast on a demo feed; it cannot yet read a feed behind a header. That is a day of
+work. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
 
 ## State at HEAD (verified, not remembered)
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 162 tests green |
+| `run()` pipeline, batching, metrics, issue reporting | done, 173 tests green — gzip unzips itself |
 | CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — no headers, no auth. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
-| Decompression, resume, S3, ingress, events, JSONL | not started |
+| Resume, S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
 
@@ -27,8 +27,8 @@ Two corrections worth recording, because both were believed otherwise:
   `SourceStat.acceptsRanges` and `RangeUnsupported` are a port with no caller. Resume is not
   half-built; it is unbuilt.
 - The encoding / `decompress` / file-source work described in an earlier session **was not in this
-  tree**. No commit, no stash, no recoverable blob. The file source has since been rebuilt from
-  scratch (feature 1); the other two are still below.
+  tree**. No commit, no stash, no recoverable blob. All three have since been rebuilt from scratch,
+  as features 1 to 3.
 
 ---
 
@@ -72,17 +72,57 @@ Three notes from building it:
   character split across the last chunk; `csv.ts` dropped those bytes silently. Now both keep the
   replacement character, which says the feed was truncated.
 
-### 3. `decompress` on `run()`
+### 3. `decompress` on `run()` — **done**
 
-`ReadableStream.pipeThrough(new DecompressionStream("gzip"))`. Stdlib, one line, before `parse`.
+**A gzipped body is unzipped, always, with nothing to configure.** `run()` peeks two bytes for
+`1f 8b` after the byte counter — so `mbPerSec` stays wire bytes — and passes anything else through
+untouched. A provider that ships `.gz` some days and plain others needs no option and no branch.
+Unlike a charset, that magic is a definitive marker rather than a guess, which is why reading it is
+not the sniffing feature 2 refuses.
 
-- **Where:** [pipeline.ts](../packages/core/src/pipeline.ts) next to `chunkBytes` — it is the same
-  kind of knob, and it must sit *after* the byte counter so `mbPerSec` stays wire bytes.
-- **Why now:** Awin, Skimlinks, Bol and Rakuten ship `.gz`. `fetch` transparently decodes
-  `Content-Encoding: gzip`, but a `.csv.gz` *object* is not that — nothing decodes it today.
-- **Done when:** the gzipped fixture feed (`server.ts` already serves one) imports to the same row
-  count as the plain one, and `bench:memory`'s compressed arm stays flat.
-- **Size:** ~5 lines. Do not build zip here — see feature 12.
+`decompress: "gzip" | "deflate" | "deflate-raw"` remains for the bodies detection cannot identify.
+Deflate has no header, so it has to be named; naming a format that isn't there fails the run. The
+option started as a four-member union with `"auto"` in it, which was the wrong shape — the caller
+who could correctly choose between `"auto"` and `"gzip"` already knows what today's file is, and
+the caller who doesn't was the reason for the feature.
+
+It lives in `run()` rather than in the parsers because decompression is not parsing. A parser
+cannot scan text without decoding it, so `encoding` parameterises something it already does;
+nothing about gzip is CSV's or XML's business, and putting it there would implement it once per
+format.
+
+- **The planned check tested the wrong gzip.** `server.ts?gzip=1` used to set
+  `content-encoding: gzip`, so `fetch` undid it before the pipeline saw a byte — that is HTTP
+  transport gzip, not the `.csv.gz` *object* this feature is for, and asserting on it would have
+  proved only that undici decompresses. `gzip=1` now serves the object and `gzip=transport` keeps
+  the old behaviour, so both halves of the distinction are reachable. Core's own tests still build
+  gzipped bytes in memory, where its other source fakes live; the HTTP round trip is asserted in
+  `packages/sources` and demonstrated by `example:gzip` (250k rows, 7.5 MB on the wire against
+  52.9 MB plain).
+- **The trade is `chunkBytes`.** The cap is applied to wire bytes, so `parse` receives whatever
+  they inflate to — around 5x on a text feed, which DESIGN's size sweep prices at ~16 MB of RSS.
+  Moving the cap after the decompressor would restore it and cost the pull-source timing that
+  keeps `fetch` and `parse` separable. Not worth it until a measurement says otherwise.
+- **A compressed feed is the one place RSS stops being a horizontal line.** `DecompressionStream`
+  pulls its input whether or not anyone is reading its output, so the source drains at full speed
+  and hard constraint 2 bends. Measured, fixture compressing in a child process, slow sink:
+
+  | wire | plain RSS | wire | gzip RSS |
+  |---|---|---|---|
+  | 170 MB | 269 MB | 24 MB | 224 MB |
+  | 691 MB | 269 MB | 96 MB | 322 MB |
+  | 1386 MB | 269 MB | 386 MB | 426 MB |
+
+  Plain is flat across an 8x range. Compressed grows about +40 MB per doubling of the *compressed*
+  size — sublinear, so a 4 GB `.csv.gz` extrapolates to ~560 MB rather than to the whole file.
+  Survivable, and worth knowing before someone reads constraint 2 and believes it here.
+- **A failed run still downloads the rest.** Same cause. With the real CSV parser and a sink that
+  throws on the first batch, a plain source is cancelled after 0.7% and a gzipped one reads 100% —
+  the cancel arrives after the drain has already finished it. Not a leaked socket, but the bytes
+  are paid for. Fixing either of these means driving `DecompressionStream` by hand instead of
+  `pipeThrough`; one attempt deadlocked, so the size of that job is unmeasured.
+- **Both failure modes are covered:** a truncated member fails the run rather than ending early,
+  and asking for gzip on already-decoded bytes fails immediately.
 
 ### 4. HTTP source, for servers in the wild
 
@@ -196,5 +236,5 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 
 ## Suggested order
 
-3 → 4 ship independently and make the thing usable against real feeds. 5 → 6 make it
-survivable at 40 GB. Stop there until something upstream needs 7 → 11.
+4 is all that is left of tier 1. 5 → 6 make it survivable at 40 GB. Stop there until something
+upstream needs 7 → 11.

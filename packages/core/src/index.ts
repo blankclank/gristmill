@@ -11,3 +11,4 @@ export {
   type Ctx, type RunReport,
 } from "./pipeline.ts";
 export { type IssueSummary } from "./validate.ts";
+export { type Decompress } from "./decompress.ts";

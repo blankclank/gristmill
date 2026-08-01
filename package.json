@@ -13,6 +13,7 @@
     "kill": "pnpm dlx kill-port",
     "example:csv": "node examples/basic/src/csv.ts",
     "example:xml": "node examples/basic/src/xml.ts",
+    "example:gzip": "node examples/basic/src/gzip.ts",
     "example:file": "node examples/basic/src/file.ts",
     "example:sqlite": "node examples/basic/src/sqlite.ts",
     "bench:validators": "node packages/bench/src/validators.ts",

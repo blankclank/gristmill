@@ -40,7 +40,11 @@ GET /                       this help
   chunk=65536                 bytes per network write
   ttfb=500                    ms before the first byte
   abortAt=1000000             kill the connection after N bytes
-  gzip=1                      gzip the response
+  gzip=1                      serve a gzipped *object*, the way a provider ships
+                              a .csv.gz: no content-encoding, so the client is
+                              handed compressed bytes to decompress itself
+  gzip=transport              content-encoding: gzip instead, which fetch undoes
+                              before the caller sees a byte
   status=500                  force an HTTP status, empty body
 
 Same params always produce byte-identical output (except throttling/timing).
@@ -113,9 +117,16 @@ export function handle(req: Request): Response {
     return new Response(String(e instanceof Error ? e.message : e), { status: 400 });
   }
 
+  // Two different things share one param. An object is a .csv.gz the caller
+  // decompresses; transport is content-encoding, which fetch undoes on the way
+  // in. Only the first exercises anything downstream of the socket.
+  const gz = q.get("gzip");
+  const gzTransport = gz === "transport";
+  const gzObject = !!gz && !gzTransport;
+
   const headers = new Headers({
-    "content-type": s.contentType,
-    "content-disposition": `inline; filename="feed.${s.ext}${q.get("gzip") ? ".gz" : ""}"`,
+    "content-type": gzObject ? "application/gzip" : s.contentType,
+    "content-disposition": `inline; filename="feed.${s.ext}${gzObject ? ".gz" : ""}"`,
     "cache-control": "no-store",
     // Same params always produce the same bytes, so this validator is honest.
     // A digest per request costs nothing; the feed itself is the expensive part.
@@ -131,7 +142,7 @@ export function handle(req: Request): Response {
   // Range needs a known total length. Only `bytes` gives one without generating
   // the whole feed first, and gzip would move every offset anyway. Without it
   // the response is chunked and unresumable — the degraded path, on purpose.
-  const total = q.get("gzip") ? undefined : opts.bytes;
+  const total = gz ? undefined : opts.bytes;
   const range = total !== undefined ? parseRange(req.headers.get("range"), total) : undefined;
   headers.set("accept-ranges", total === undefined ? "none" : "bytes");
 
@@ -151,10 +162,10 @@ export function handle(req: Request): Response {
   }
 
   let body = feed(opts);
-  if (q.get("gzip")) {
+  if (gz) {
     // CompressionStream's writable is typed BufferSource — wider than our chunk type.
     body = body.pipeThrough(new CompressionStream("gzip") as ReadableWritablePair<Uint8Array, Uint8Array>);
-    headers.set("content-encoding", "gzip");
+    if (gzTransport) headers.set("content-encoding", "gzip");
   }
 
   return new Response(body, { status: status ?? (range ? 206 : 200), headers });

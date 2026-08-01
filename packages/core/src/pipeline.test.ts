@@ -3,6 +3,7 @@ import type { ReadableWritablePair } from "node:stream/web";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { Decompress } from "./decompress.ts";
 import { run } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
 
@@ -497,4 +498,190 @@ test("a chunkBytes that cannot make progress is refused, not hung", async () => 
       /chunkBytes must be at least 1/,
     );
   }
+});
+
+// --- decompress ----------------------------------------------------------------
+
+const compress = async (text: string, format: Decompress): Promise<Uint8Array> => {
+  const s = new Blob([text]).stream().pipeThrough(
+    new CompressionStream(format) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+  );
+  return new Uint8Array(await new Response(s).arrayBuffer());
+};
+const gzip = (text: string) => compress(text, "gzip");
+
+/** memorySource takes text; a gzipped feed is bytes that are not text. */
+const byteSource = (bytes: Uint8Array, chunkSize = 64): SourceReader => {
+  const stat = { size: bytes.byteLength, acceptsRanges: false };
+  return {
+    async stat() {
+      return stat;
+    },
+    async open() {
+      let at = 0;
+      return {
+        stat,
+        stream: new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (at >= bytes.byteLength) return c.close();
+            c.enqueue(bytes.subarray(at, (at += chunkSize)));
+          },
+        }),
+      };
+    },
+  };
+};
+
+test("a gzipped source reaches the sink as the same rows as the plain one", async () => {
+  const text = rowsText(2000);
+  const seen: string[] = [];
+  const report = await run({
+    source: byteSource(await gzip(text)),
+    ref,
+    parse: lines,
+    decompress: "gzip",
+    quiet: true,
+    sink: (batch) => void seen.push(...batch),
+  });
+  assert.equal(report.rows, 2000);
+  assert.deepEqual(seen, text.split("\n"));
+});
+
+test("every format the option names round-trips", async () => {
+  // gzip has the tests above; these two have nothing but this. A typo in the
+  // union or a format DecompressionStream doesn't take would only show here.
+  const text = rowsText(500);
+  for (const format of ["deflate", "deflate-raw"] as const) {
+    const seen: string[] = [];
+    await run({
+      source: byteSource(await compress(text, format)),
+      ref,
+      parse: lines,
+      decompress: format,
+      quiet: true,
+      sink: (b) => void seen.push(...b),
+    });
+    assert.deepEqual(seen, text.split("\n"), format);
+  }
+});
+
+test("an unnamed deflate feed is passed through, because it has no magic to read", async () => {
+  // Documented behaviour, not an oversight: detection only knows gzip, so a raw
+  // deflate body reaches the parser still compressed. Name the format for those.
+  const text = rowsText(500);
+  const seen: string[] = [];
+  await run({
+    source: byteSource(await compress(text, "deflate")),
+    ref,
+    parse: lines,
+    quiet: true,
+    sink: (b) => void seen.push(...b),
+  });
+  assert.ok(seen.length > 0, "nothing reached the sink at all");
+  assert.notEqual(seen[0], "row-0");
+});
+
+test("bytes counts the wire, not what it inflated to", async () => {
+  const text = rowsText(2000);
+  const gz = await gzip(text);
+  const plain = new TextEncoder().encode(text).byteLength;
+  assert.ok(gz.byteLength < plain / 2, `gzip only got ${gz.byteLength} from ${plain}`);
+
+  const report = await run({
+    source: byteSource(gz),
+    ref,
+    parse: lines,
+    decompress: "gzip",
+    quiet: true,
+    sink: () => {},
+  });
+  assert.equal(report.bytes, gz.byteLength);
+});
+
+test("a truncated gzip fails the run instead of ending early", async () => {
+  // Half a member decompresses fine and then stops — a partial import that
+  // looks complete.
+  const gz = await gzip(rowsText(2000));
+  const seen: string[] = [];
+  await assert.rejects(
+    run({
+      source: byteSource(gz.subarray(0, gz.byteLength - 20)),
+      ref,
+      parse: lines,
+      decompress: "gzip",
+      quiet: true,
+      sink: (batch) => void seen.push(...batch),
+    }),
+  );
+  assert.ok(seen.length < 2000, `${seen.length} rows arrived before the failure`);
+});
+
+test("plain bytes with decompress set fail loudly, not silently", async () => {
+  // Where a Content-Encoding: gzip feed lands: fetch already undid it.
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(10)),
+      ref,
+      parse: lines,
+      decompress: "gzip",
+      quiet: true,
+      sink: () => {},
+    }),
+  );
+});
+
+test("gzipped and plain feeds both import, with no option set on either", async () => {
+  const text = rowsText(2000);
+  const both = [await gzip(text), new TextEncoder().encode(text)];
+  for (const bytes of both) {
+    const seen: string[] = [];
+    await run({
+      source: byteSource(bytes),
+      ref,
+      parse: lines,
+      quiet: true,
+      sink: (b) => void seen.push(...b),
+    });
+    assert.deepEqual(seen, text.split("\n"));
+  }
+});
+
+test("the magic is found even when it is split across chunks", async () => {
+  // chunkBytes of 1 hands the sniffer one byte at a time, so a peek that reads
+  // only the first chunk would call a gzipped feed plain and hand binary to the
+  // parser.
+  const seen: string[] = [];
+  await run({
+    source: byteSource(await gzip(rowsText(200)), 1),
+    ref,
+    parse: lines,
+    chunkBytes: 1,
+    quiet: true,
+    sink: (b) => void seen.push(...b),
+  });
+  assert.deepEqual(seen, rowsText(200).split("\n"));
+});
+
+test("a detected gzip still counts the wire", async () => {
+  const gz = await gzip(rowsText(2000));
+  const report = await run({
+    source: byteSource(gz),
+    ref,
+    parse: lines,
+    quiet: true,
+    sink: () => {},
+  });
+  assert.equal(report.bytes, gz.byteLength);
+});
+
+test("a feed too short to hold the magic is passed through", async () => {
+  const seen: string[] = [];
+  await run({
+    source: byteSource(new TextEncoder().encode("x")),
+    ref,
+    parse: lines,
+    quiet: true,
+    sink: (b) => void seen.push(...b),
+  });
+  assert.deepEqual(seen, ["x"]);
 });

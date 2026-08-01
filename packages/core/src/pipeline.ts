@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { decompressed, type Decompress } from "./decompress.ts";
 import { createLogger, noopLogger, type Logger } from "./logger.ts";
 import { createMetrics, logReport, type Report } from "./metrics.ts";
 import type { SourceReader, SourceRef } from "./ports.ts";
@@ -33,6 +34,22 @@ type Common<Raw> = {
    * Must be at least 1: zero hands `parse` an empty slice forever, a hang.
    */
   chunkBytes?: number;
+  /**
+   * Only for a body no magic can identify. A gzipped one is unzipped whether or
+   * not this is set — a provider that ships `.gz` some days and plain others
+   * needs no option and no branch — but deflate has no header to read, so it
+   * has to be named. Naming a format that isn't there fails the run.
+   *
+   * For a compressed *object*, not for `Content-Encoding`: `fetch` already
+   * undid that one.
+   *
+   * `chunkBytes` caps the bytes before this, so `parse` sees whatever they
+   * inflate to. Counting first is what keeps `mbPerSec` about the network.
+   *
+   * Decompressing costs the flat RSS the rest of the pipeline holds — see the
+   * roadmap's feature 3 for the measurements.
+   */
+  decompress?: Decompress;
   logger?: Logger;
   /** Return the report without logging it. */
   quiet?: boolean;
@@ -86,7 +103,7 @@ export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 // sink's parameter a contextual type, so every caller would have to annotate it.
 export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
   const {
-    source, ref, parse, normalize, schema,
+    source, ref, parse, normalize, schema, decompress,
     batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
@@ -232,9 +249,15 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     openReadWindow();
   };
 
+  // After the counter, so `bytes` stays wire bytes. Unconditional: with no
+  // format named this peeks two bytes for gzip's magic and passes anything else
+  // straight through, which costs one read and removes an option nobody could
+  // set correctly without already knowing what the provider shipped today.
+  const input = await decompressed(counted, decompress);
+
   // Reader loop rather than `for await`: an explicit cancel on failure is what
   // closes the socket instead of leaking it.
-  const reader = parse(counted, ctx).getReader();
+  const reader = parse(input, ctx).getReader();
   try {
     for (;;) {
       const { done, value } = await reader.read();

@@ -100,10 +100,19 @@ test("server: params, gzip, errors", async () => {
   assert.ok(res.headers.get("content-type")!.startsWith("text/tab-separated-values"));
   assert.equal((await res.text()).trimEnd().split("\n").length, 11);
 
+  // An object, not an encoding: content-encoding here would make fetch undo the
+  // compression in transit and the caller would never see a gzip byte.
   const gz = handle(new Request("http://x/feed?rows=10&gzip=1"));
-  assert.equal(gz.headers.get("content-encoding"), "gzip");
+  assert.equal(gz.headers.get("content-encoding"), null);
+  assert.equal(gz.headers.get("content-type"), "application/gzip");
+  assert.match(gz.headers.get("content-disposition")!, /feed\.csv\.gz/);
   const raw = new Uint8Array(await gz.arrayBuffer());
+  assert.deepEqual([raw[0], raw[1]], [0x1f, 0x8b]);
   assert.ok(new TextDecoder().decode(gunzipSync(raw)).includes("p-9"));
+
+  const enc = handle(new Request("http://x/feed?rows=10&gzip=transport"));
+  assert.equal(enc.headers.get("content-encoding"), "gzip");
+  assert.ok(enc.headers.get("content-type")!.startsWith("text/csv"));
 
   assert.equal(handle(new Request("http://x/feed?format=dsv")).status, 400);
   assert.equal(handle(new Request("http://x/feed?status=503")).status, 503);

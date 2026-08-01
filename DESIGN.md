@@ -22,7 +22,7 @@ useful part.
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
    batch size, not file size. Everything else follows from this.
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
-   something buffers.
+   something buffers. One measured exception: `decompress` — see the roadmap's feature 3.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
 4. **Source- and sink-swappable.** A feed may live on S3, on disk, or behind HTTP, and land in
@@ -192,8 +192,9 @@ Two notes that actually bite:
 
 ```
 JobIngress -> lease -> SourceReader.open(ref, range?)
-  -> chunk   (chunkBytes, default 64 KiB)
-  -> parse   (incremental CSV / XML)    ->  raw rows
+  -> chunk      (chunkBytes, default 64 KiB — counted here, so wire bytes)
+  -> decompress (gzip by its magic bytes; deflate only if named)
+  -> parse      (incremental CSV / XML)    ->  raw rows
   -> batch   (1000 rows)
   -> normalize                          ->  plain objects
   -> validate (per batch)               ->  Product[] + Issue[]

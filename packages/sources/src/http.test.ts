@@ -121,3 +121,14 @@ test("open: a feed that dies mid-body fails the read instead of ending short", a
   const ref = { uri: uri("bytes=200000&abortAt=20000&chunk=4096") } as const;
   await assert.rejects(drain(await src.open(ref)));
 });
+
+test("open: a gzipped object arrives compressed, a gzipped encoding does not", async () => {
+  // The distinction `decompress` exists for. undici undoes content-encoding
+  // before the adapter sees a byte, so only the object reaches core as gzip —
+  // and a test that used the wrong one would prove nothing but that fetch works.
+  const object = await drain(await src.open({ uri: uri("rows=100&gzip=1") }));
+  assert.deepEqual([object[0], object[1]], [0x1f, 0x8b]);
+
+  const transport = await drain(await src.open({ uri: uri("rows=100&gzip=transport") }));
+  assert.match(new TextDecoder().decode(transport.subarray(0, 20)), /^id,/);
+});

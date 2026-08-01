@@ -68,6 +68,14 @@ const FIELDS =
 export const csvFeed = (origin: string, rows: number): string =>
   `${origin}/feed?rows=${rows}&bad=${BAD}&fields=${FIELDS}`;
 
+/**
+ * The same feed as a `.csv.gz` object. `gzip=1` deliberately does not set
+ * `content-encoding` — that variant is `gzip=transport`, and fetch would undo
+ * it before the pipeline saw a compressed byte.
+ */
+export const gzipFeed = (origin: string, rows: number): string =>
+  `${csvFeed(origin, rows)}&gzip=1`;
+
 /** The same feed as `csvFeed`, written to disk instead of served. */
 export async function csvFile(path: string, rows: number): Promise<string> {
   await writeFile(path, Readable.fromWeb(feed({ rows, bad: BAD, schema: parseFields(FIELDS) })));
