@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { feed, parseFields } from "@gristmill/fixtures";
 import { xmlRows } from "./xml.ts";
-import { chunked, collect } from "./testing.ts";
+import { chunked, chunkedBytes, collect, latin1 } from "./testing.ts";
 
 const parse = (text: string, opts?: Parameters<typeof xmlRows>[1], size = 4096) =>
   collect(xmlRows(chunked(text, size), opts));
@@ -245,4 +245,24 @@ test("every token survives being cut in half, at every offset", async () => {
   for (let size = 1; size <= doc.length; size++) {
     sameShape(await parse(doc, undefined, size), whole, `chunk size ${size}`);
   }
+});
+
+// --- encoding -----------------------------------------------------------------
+
+test("encoding: the stated label beats the declaration, which is the thing that lies", async () => {
+  // Declaration says utf-8, bytes are latin-1 \u2014 what a transcoded feed looks like.
+  const text = `<?xml version="1.0" encoding="utf-8"?><rss><channel>` +
+    `<item><id>1</id><title>caf\u00e9</title></item>` +
+    `<item><id>2</id><title>\u00c6bleskiver</title></item></channel></rss>`;
+  const bytes = latin1(text);
+  const rows = await collect(xmlRows(chunkedBytes(bytes, 5), { encoding: "iso-8859-1" }));
+  assert.deepEqual(rows.map((r) => r["title"]), ["caf\u00e9", "\u00c6bleskiver"]);
+
+  // Believing the declaration instead gets you this, and no error with it.
+  const wrong = await collect(xmlRows(chunkedBytes(bytes, 5)));
+  assert.deepEqual(wrong.map((r) => r["title"]), ["caf\ufffd", "\ufffdbleskiver"]);
+});
+
+test("encoding: an unknown label is refused, not silently utf-8", () => {
+  assert.throws(() => xmlRows(chunked("<a><b/></a>", 8), { encoding: "utf-9" }), RangeError);
 });

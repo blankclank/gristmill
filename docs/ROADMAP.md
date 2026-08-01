@@ -5,21 +5,20 @@ and when. One section per feature: what it is, why now, where it goes, and the c
 it's done.
 
 Ordering rule: **anything a real feed needs before anything a service needs.** The pipeline is
-correct and fast on a demo feed; it cannot yet read a feed that is gzipped, latin-1, or behind a
-header. Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is
-asking for it yet.
+correct and fast on a demo feed; it cannot yet read a feed that is gzipped or behind a header.
+Those are days of work. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
 
 ## State at HEAD (verified, not remembered)
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 154 tests green |
-| CSV + XML parsers, no deps | done |
+| `run()` pipeline, batching, metrics, issue reporting | done, 162 tests green |
+| CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — no headers, no auth. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
-| Encoding, decompression, resume, S3, ingress, events, JSONL | not started |
+| Decompression, resume, S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
 
@@ -53,22 +52,25 @@ Two things the plan did not say, both found while building it:
   `@gristmill/sources` and holds both. S3 still gets its own package — nobody should install the
   AWS SDK to read a file.
 
-### 2. `encoding` on the parsers
+### 2. `encoding` on the parsers — **done**
 
-`TextDecoder` takes a label; both parsers hardcode `new TextDecoder()`. Thread one option through
-`CsvOptions` and `XmlOptions` and `iso-8859-1`, `windows-1252` and UTF-16 all work.
+One option and one constructor argument each, as planned. `iso-8859-1`, `windows-1252` and
+`utf-16le` all work, an unknown label throws `RangeError` rather than falling back to UTF-8, and
+the declaration is still never consulted.
 
-- **Where:** [csv.ts](../packages/parsers/src/csv.ts), [xml.ts](../packages/parsers/src/xml.ts) —
-  one option, one constructor argument each.
-- **Why now:** a windows-1252 feed decoded as UTF-8 does not fail; it silently corrupts every
-  accented title. This is the one gap that produces wrong data rather than an error.
-- **Caller-stated on purpose.** No BOM or `<?xml encoding=?>` sniff: a transcoded feed's
-  declaration lies, and a sniff makes the wrong answer automatic instead of loud.
-- **Done when:** a latin-1 fixture round-trips `café` and `Æ`, and a chunk boundary splitting a
-  multi-byte sequence still decodes (`{ stream: true }` already handles it — the test is the point).
-- **Size:** ~10 lines, plus a fixture-server `charset=` param.
-- **Follows:** byte offsets stop meaning character offsets, so note in feature 5 that resume is
-  UTF-8-only.
+Three notes from building it:
+
+- **The fixture `charset=` param was not built.** Its only consumer would have been a test weaker
+  than the one that replaced it: the parser suites assert on hand-built bytes, which pin exactly
+  where a chunk boundary lands and let a 1-byte chunk split every UTF-16 unit. A server round trip
+  cannot do either. `Buffer` also has no windows-1252 encoder, so the generator could not have
+  produced the one charset that distinguishes itself from latin-1.
+- **The value is in the negative assertion.** Each encoding test also decodes the same bytes as
+  UTF-8 and asserts the result is *wrong but not an error* — that silence is the whole reason the
+  label is caller-stated.
+- **csv.ts never flushed its decoder.** `xml.ts` ended with `decoder.decode()` to recover a
+  character split across the last chunk; `csv.ts` dropped those bytes silently. Now both keep the
+  replacement character, which says the feed was truncated.
 
 ### 3. `decompress` on `run()`
 
@@ -116,8 +118,12 @@ offset with the pinned etag.
   byte the parser consumed*, not the last byte fetched, or resume replays or skips a partial row.
   Cheapest correct version: parsers report bytes-consumed-at-row-end; row-level idempotency
   ([store.ts](../examples/basic/src/store.ts)) already makes a small replay harmless.
-- **Not resumable, and it must say so:** gzip (feature 3) and any non-UTF-8 encoding (feature 2).
-  Both restart from zero. Refuse loudly rather than resuming wrong.
+- **Not resumable, and it must say so:** gzip (feature 3), which needs an index to seek into.
+  Restart from zero and refuse loudly rather than resuming wrong.
+- **Encoding does not block resume**, contrary to what this said before feature 2 was built. A
+  checkpoint has to be a row-end byte offset regardless, and a row end is a character boundary in
+  every encoding — reopening there starts a fresh decoder on a clean boundary. Single-byte
+  charsets are trivially safe and UTF-16 lands on an even offset by construction.
 - **Done when:** an example kills itself at row 100k of 250k, restarts, and the store ends with the
   same rows and hashes as an uninterrupted run.
 - **Size:** ~60 lines plus an example.
@@ -190,5 +196,5 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 
 ## Suggested order
 
-2 → 3 → 4 ship independently and make the thing usable against real feeds. 5 → 6 make it
+3 → 4 ship independently and make the thing usable against real feeds. 5 → 6 make it
 survivable at 40 GB. Stop there until something upstream needs 7 → 11.

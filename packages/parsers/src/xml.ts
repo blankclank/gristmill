@@ -24,6 +24,12 @@ export type XmlOptions = {
   item?: string;
   /** Drop namespace prefixes, so Merchant Center's `g:id` reads as `id`. */
   stripPrefix?: boolean;
+  /**
+   * Any TextDecoder label — `iso-8859-1`, `windows-1252`, `utf-16le`. Default
+   * utf-8, and `<?xml encoding=?>` is never consulted: a transcoded feed's
+   * declaration lies, and believing it makes the wrong answer automatic.
+   */
+  encoding?: string;
 };
 
 /** `node` stays null until the element has an attribute or a child, so a leaf never allocates one. */
@@ -172,7 +178,7 @@ export function xmlRows(
     return out;
   };
 
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder(opts.encoding);
   /** Unconsumed input. At most one incomplete token; see `MAX_TOKEN_CHARS`. */
   let buf = "";
   /** Characters already dropped from the front of `buf`, for error positions. */

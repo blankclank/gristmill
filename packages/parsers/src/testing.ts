@@ -17,7 +17,23 @@ export async function collect<T>(rows: ReadableStream<T>): Promise<T[]> {
  * multi-byte character, which is the case both parsers have to survive.
  */
 export function chunked(text: string, size: number): ReadableStream<Uint8Array> {
-  const bytes = new TextEncoder().encode(text);
+  return chunkedBytes(new TextEncoder().encode(text), size);
+}
+
+/**
+ * Latin-1 bytes, one per character. Throws above U+00FF rather than handing
+ * back the low byte, which is what `charCodeAt` alone would do.
+ */
+export function latin1(text: string): Uint8Array {
+  return Uint8Array.from(text, (c) => {
+    const b = c.charCodeAt(0);
+    if (b > 0xff) throw new RangeError(`not latin-1: ${JSON.stringify(c)}`);
+    return b;
+  });
+}
+
+/** The same, for input already encoded as something other than utf-8. */
+export function chunkedBytes(bytes: Uint8Array, size: number): ReadableStream<Uint8Array> {
   let at = 0;
   return new ReadableStream({
     pull(c) {

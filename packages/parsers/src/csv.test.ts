@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { feed } from "@gristmill/fixtures";
 import { csvRows } from "./csv.ts";
-import { chunked, collect } from "./testing.ts";
+import { chunked, chunkedBytes, collect, latin1 } from "./testing.ts";
 
 const parse = (text: string, size = 4096, opts?: Parameters<typeof csvRows>[1]) =>
   collect(csvRows(chunked(text, size), opts));
@@ -84,13 +84,15 @@ test("a delimiter that is not one character is refused, not truncated", () => {
 });
 
 test("a BOM is stripped even when the first chunk is empty", async () => {
+  // TextDecoder does this, not the parser. The assertion stays because a BOM
+  // left in place renames the first column and every row loses a field.
   const bytes = new TextEncoder().encode("﻿id,title\n1,ok\n");
   let sent = false;
   const stream = new ReadableStream<Uint8Array>({
     pull(c) {
       if (!sent) {
         sent = true;
-        return c.enqueue(new Uint8Array(0)); // legal, and it used to consume the check
+        return c.enqueue(new Uint8Array(0)); // legal, and a hand-rolled check used to eat it
       }
       c.enqueue(bytes);
       c.close();
@@ -127,4 +129,45 @@ test("the result is identical whatever the chunk boundaries are", async () => {
   for (const size of [1, 2, 3, 7, 64, 997]) {
     assert.deepEqual(await parse(text, size), whole, `chunk size ${size}`);
   }
+});
+
+// --- encoding -----------------------------------------------------------------
+
+test("encoding: a latin-1 feed decodes, and the default would have corrupted it", async () => {
+  const bytes = latin1("id,title\n1,café\n2,Æbleskiver\n");
+  const rows = await collect(csvRows(chunkedBytes(bytes, 3), { encoding: "iso-8859-1" }));
+  assert.deepEqual(rows.map((r) => r.title), ["café", "Æbleskiver"]);
+
+  // The same bytes as utf-8: every row still arrives, every accent is gone, and
+  // nothing raises. That silence is why the label is caller-stated.
+  const wrong = await collect(csvRows(chunkedBytes(bytes, 3)));
+  assert.deepEqual(wrong.map((r) => r.title), ["caf�", "�bleskiver"]);
+});
+
+test("encoding: windows-1252 is not latin-1 where the two disagree", async () => {
+  // 0x80 is € in cp1252 and an unused control code in latin-1, so a decoder
+  // that quietly treated them as the same charset would fail this.
+  const bytes = latin1("id,price\n1,\x809\n");
+  const rows = await collect(csvRows(chunkedBytes(bytes, 4), { encoding: "windows-1252" }));
+  assert.equal(rows[0]!.price, "€9");
+});
+
+test("encoding: utf-16 survives a chunk boundary inside a code unit", async () => {
+  const bytes = new Uint8Array(Buffer.from("id,title\n1,café\n", "utf16le"));
+  // One byte at a time splits every 2-byte unit, which is the case `{ stream:
+  // true }` exists for.
+  const rows = await collect(csvRows(chunkedBytes(bytes, 1), { encoding: "utf-16le" }));
+  assert.deepEqual(rows, [{ id: "1", title: "café" }]);
+});
+
+test("encoding: an unknown label is refused, not silently utf-8", () => {
+  assert.throws(() => csvRows(chunked("id\n1\n", 8), { encoding: "utf-9" }), RangeError);
+});
+
+test("input that ends mid-character keeps the damage visible", async () => {
+  // Two of the three bytes of "€". Dropping them silently loses a character at
+  // EOF; the replacement says the feed was truncated. xml.ts already did this.
+  const bytes = new Uint8Array([...new TextEncoder().encode("id\n1"), 0xe2, 0x82]);
+  const rows = await collect(csvRows(chunkedBytes(bytes, 8)));
+  assert.deepEqual(rows, [{ id: "1�" }]);
 });

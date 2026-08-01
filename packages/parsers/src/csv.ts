@@ -14,6 +14,12 @@ export type CsvOptions = {
    * largest row the feed can legitimately contain. Default 1 MB.
    */
   maxRowChars?: number;
+  /**
+   * Any TextDecoder label — `iso-8859-1`, `windows-1252`, `utf-16le`. Default
+   * utf-8. Caller-stated on purpose: a transcoded feed's own declaration lies,
+   * and an unknown label throws rather than falling back.
+   */
+  encoding?: string;
 };
 
 const QUOTE = 34; // "
@@ -35,14 +41,13 @@ export function csvRows(
   if (delim.length !== 1) throw new Error(`delimiter must be one character, got: ${delim}`);
   const delimiter = delim.charCodeAt(0);
   const maxRowChars = opts.maxRowChars ?? 1_000_000;
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder(opts.encoding);
 
   let buf = "";
   let header: string[] | null = null;
   let fields: string[] = [];
   /** A field was completed and its delimiter or newline has not been read yet. */
   let expectTerminator = false;
-  let first = true;
   /** Abandoned a row; drop input until the next newline. */
   let skipping = false;
 
@@ -159,13 +164,10 @@ export function csvRows(
         controller = c;
       },
       transform: (chunk) => {
+        // No BOM handling: TextDecoder strips one for the encoding it was given,
+        // including when the bytes straddle a chunk boundary. Stripping U+FEFF
+        // again here only ever caught a second BOM.
         buf += decoder.decode(chunk, { stream: true });
-        // Checked against the buffer, not the chunk: an empty first chunk is
-        // legal, and testing that one would leave the BOM in the first header.
-        if (first && buf.length > 0) {
-          first = false;
-          if (buf.charCodeAt(0) === 0xfeff) buf = buf.slice(1);
-        }
         buf = buf.slice(drain(false));
 
         // One partial row is left. Past the limit, no further input parses it.
@@ -178,6 +180,7 @@ export function csvRows(
         }
       },
       flush: () => {
+        buf += decoder.decode(); // trailing bytes of a split character
         drain(true);
         // A file that does not end in a newline still ends in a row.
         if (fields.length) emit();

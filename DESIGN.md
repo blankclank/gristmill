@@ -498,8 +498,24 @@ nothing.
 ## Performance rules
 
 - Nothing calls `.text()`, `.json()`, or `readFile` on input. Ever. Enforce in review.
-- `TextDecoder` with `{ stream: true }` — naive per-chunk decode corrupts multi-byte UTF-8 split
-  across boundaries. A silent data bug, not just a perf one.
+- `TextDecoder` with `{ stream: true }`, and `decode()` once at the end for a truncated tail —
+  naive per-chunk decode corrupts multi-byte characters split across boundaries. A silent data
+  bug, not just a perf one. The decoder lives in each parser rather than in the pipeline: it is
+  the one transform that turns bytes into text, so hoisting it would change every parser's input
+  type to buy one deduplicated line.
+- **Encoding is stated, never sniffed.** `encoding` on `CsvOptions` and `XmlOptions` takes any
+  TextDecoder label. A windows-1252 feed read as UTF-8 does not fail — it corrupts every accented
+  title and says nothing — and a transcoded feed's own `<?xml encoding=?>` is the thing most
+  likely to be lying. The label is a plain `string` because the WHATWG registry aliases everything
+  (`latin1`, `iso-8859-1`, `l1` and `cp1252` are all valid); an unknown one throws `RangeError`
+  from the parser call, before a byte is read.
+- **`fatal: true` on the decoder was declined, and it is the one silence left.** A *mis*-stated
+  label still corrupts quietly — `latin-1` bytes read as UTF-8 give `caf�` and no error. The
+  fix exists and is one option, but it kills a 40 GB import over a single junk byte, which real
+  feeds contain. Add it when a caller wants that trade, not before.
+- **Neither parser handles a BOM.** `TextDecoder` strips one for the encoding it was given, chunk
+  boundaries included. `csv.ts` carried a hand-rolled U+FEFF check for this; deleting it changed
+  no test, because the only thing it ever caught was a second BOM.
 - Chunk size 64 KB–1 MB, capped by `chunkBytes` rather than by whatever the source hands over.
 - SQLite: WAL, `synchronous = NORMAL`, prepared statements, one txn per 1–5k rows.
 - Progress events throttled to ~10/sec. Per-row events drown subscribers and dominate the profile.
