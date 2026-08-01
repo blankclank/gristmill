@@ -167,3 +167,13 @@ test("input that ends mid-character keeps the damage visible", async () => {
   const rows = await collect(csvRows(chunkedBytes(bytes, 8)));
   assert.deepEqual(rows, [{ id: "1�" }]);
 });
+
+test("a maxRowChars that would disable the bound is refused, not honoured", () => {
+  for (const maxRowChars of [NaN, 0, -1]) {
+    assert.throws(
+      () => csvRows(chunked("id\n1\n", 64), { maxRowChars }),
+      /maxRowChars must be at least 1/,
+      `maxRowChars: ${maxRowChars}`,
+    );
+  }
+});

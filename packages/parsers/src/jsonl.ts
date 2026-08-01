@@ -22,6 +22,7 @@ export function jsonlRows(
   opts: JsonlOptions = {},
 ): ReadableStream<JsonRow> {
   const maxRowChars = opts.maxRowChars ?? 1_000_000;
+  if (!(maxRowChars >= 1)) throw new Error(`maxRowChars must be at least 1, got: ${maxRowChars}`);
   const decoder = new TextDecoder(opts.encoding);
 
   let buf = "";

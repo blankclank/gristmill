@@ -23,6 +23,7 @@ export function csvRows(
   if (delim.length !== 1) throw new Error(`delimiter must be one character, got: ${delim}`);
   const delimiter = delim.charCodeAt(0);
   const maxRowChars = opts.maxRowChars ?? 1_000_000;
+  if (!(maxRowChars >= 1)) throw new Error(`maxRowChars must be at least 1, got: ${maxRowChars}`);
   const decoder = new TextDecoder(opts.encoding);
 
   let buf = "";

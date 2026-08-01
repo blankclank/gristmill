@@ -176,3 +176,13 @@ test("a key is still matched when the string that precedes it was dropped", asyn
 test("a document that ends inside dropped metadata still fails", async () => {
   await assert.rejects(() => parse(`{"m":"${"x".repeat(5000)}`, 256, items), /no array at `items`/);
 });
+
+test("a maxRowChars that would disable the bound is refused, not honoured", () => {
+  for (const maxRowChars of [NaN, 0, -1]) {
+    assert.throws(
+      () => jsonRows(chunked('[{"id":"1"}]', 64), { maxRowChars }),
+      /maxRowChars must be at least 1/,
+      `maxRowChars: ${maxRowChars}`,
+    );
+  }
+});

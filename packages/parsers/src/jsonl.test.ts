@@ -117,3 +117,13 @@ test("encoding: a latin-1 feed decodes, and the default would have corrupted it"
 test("encoding: an unknown label is refused, not silently utf-8", () => {
   assert.throws(() => jsonlRows(chunked("{}\n", 8), { encoding: "utf-9" }), RangeError);
 });
+
+test("a maxRowChars that would disable the bound is refused, not honoured", () => {
+  for (const maxRowChars of [NaN, 0, -1]) {
+    assert.throws(
+      () => jsonlRows(chunked('{"id":"1"}\n', 64), { maxRowChars }),
+      /maxRowChars must be at least 1/,
+      `maxRowChars: ${maxRowChars}`,
+    );
+  }
+});

@@ -92,7 +92,6 @@ export function xmlRows(
   opts: XmlOptions = {},
 ): ReadableStream<XmlNode> {
   const strip = opts.stripPrefix ?? true;
-  // Rejected, not defaulted: `NaN > x` is false, so a bad value silently removes the bound.
   const maxTokenChars = opts.maxTokenChars ?? MAX_TOKEN_CHARS;
   if (!(maxTokenChars >= 1)) {
     throw new Error(`maxTokenChars must be at least 1, got: ${maxTokenChars}`);
