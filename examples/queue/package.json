@@ -1,0 +1,22 @@
+{
+  "name": "@gristmill/example-queue",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "up": "docker compose up -d --wait",
+    "down": "docker compose down",
+    "start": "node src/queue.ts"
+  },
+  "dependencies": {
+    "@gristmill/coerce": "workspace:*",
+    "@gristmill/core": "workspace:*",
+    "@gristmill/fixtures": "workspace:*",
+    "@gristmill/parsers": "workspace:*",
+    "@gristmill/sources": "workspace:*",
+    "@nats-io/jetstream": "^3.4.0",
+    "@nats-io/transport-node": "^3.4.0",
+    "@standard-schema/spec": "^1.1.0",
+    "zod": "^4.4.3"
+  }
+}

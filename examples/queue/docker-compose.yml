@@ -1,0 +1,17 @@
+# One container, one flag. `-js` turns on JetStream, which is what makes a publish
+# return a server ack — and an ack is the only reason this example proves anything.
+#
+# No volume on purpose: each run recreates the stream, so persistence across restarts
+# would only let a stale run's messages into the final count.
+services:
+  nats:
+    image: nats:alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222" # clients
+      - "8222:8222" # monitoring, and the healthcheck below
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 20

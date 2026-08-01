@@ -1,8 +1,9 @@
 # gristmill
 
-**Bulk feed ingestion.** Streams large product feeds (CSV, XML, JSON) out of object storage and
-grinds them into a normalised store in bounded memory — a 40 GB file runs at the same RSS as a
-40 MB one. Memory is a function of batch size, not file size.
+**Bulk feed ingestion.** Streams large product feeds (CSV, XML, JSON, JSONL) over HTTP or off disk
+and grinds them into a normalised store in bounded memory — a 40 GB file runs at the same RSS as a
+40 MB one. Memory is a function of batch size, not file size, and read demand reaches the socket:
+a sink that awaits holds the feed back rather than buffering ahead of it.
 
 Node 26, pnpm, and no build step: Node strips the types, so every package's `exports` points
 straight at `src/`. Every source and I/O call sits behind a port — `@gristmill/core` ships no
@@ -24,9 +25,12 @@ examples/
   basic/         end-to-end runs against the fixture server
                  src/*.ts     one runnable script per feature — diff them, they barely differ
                  src/lib/     the parts they share: schema + normalize, the fixture, a SQLite sink
+  queue/         the same feed into NATS JetStream, one ack per row — the async sink that
+                 proves the pipeline waits for its consumer. Needs docker compose
 ```
 
-Later: `examples/s3-kafka`.
+Each example carries its own `lib/`. They duplicate a little so that any one of them reads top to
+bottom and lifts out whole.
 
 ## Use
 
@@ -43,6 +47,9 @@ pnpm example:json         # the same again, from a wrapped JSON array — `path`
 pnpm example:gzip         # the same feed as a .csv.gz — one option differs
 pnpm example:file         # the same feed off local disk — one import differs
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
+pnpm queue:up             # a NATS JetStream broker in docker compose, waited on until healthy
+pnpm example:queue        # the same feed into the queue — an async sink, so the broker sets the pace
+pnpm queue:down
 pnpm bench:validators     # Standard Schema implementations
 pnpm bench:parsers        # CSV, XML, JSON and JSONL parsers, in 64 KB chunks
 pnpm bench:parsers json   # one format only — both benches take csv, xml, json, jsonl
