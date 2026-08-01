@@ -21,7 +21,9 @@ packages/
   fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
   bench/         @gristmill/bench         measurements that settle a design question
 examples/
-  basic/         end-to-end run against the fixture server
+  basic/         end-to-end runs against the fixture server
+                 src/*.ts     one runnable script per feature — diff them, they barely differ
+                 src/lib/     the parts they share: schema + normalize, the fixture, a SQLite sink
 ```
 
 Later: `examples/s3-kafka`.

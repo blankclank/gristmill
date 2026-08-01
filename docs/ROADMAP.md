@@ -4,18 +4,22 @@ Feature by feature, in the order they should land. [DESIGN.md](../DESIGN.md) is 
 and when. One section per feature: what it is, why now, where it goes, and the check that says
 it's done.
 
-Ordering rule: **anything a real feed needs before anything a service needs.** The pipeline is
-correct and fast on a demo feed; it cannot yet read a feed behind a header. That is a day of
-work. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
+Ordering rule: **anything a real feed needs before anything a service needs.** Tier 1 is now done,
+so the pipeline reads a real feed: any transport, any encoding, gzipped or not, behind auth. Tier 2
+is what a 40 GB one needs. The queue/Kafka/worker tier is weeks, and nothing is asking for it yet.
+
+Second rule, learned twice and then a third time in feature 4: **no port without a caller.** A
+plausible interface built ahead of its consumer is not progress, it is an untested guess that reads
+like progress.
 
 ## State at HEAD (verified, not remembered)
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 173 tests green — gzip unzips itself |
+| `run()` pipeline, batching, metrics, issue reporting | done, 175 tests green — gzip unzips itself, and `RunReport` carries the source stat |
 | CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
-| `SourceReader` over `fetch` | done — no headers, no auth. One round trip: `open()` returns its own stat |
+| `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Resume, S3, ingress, events, JSONL | not started |
@@ -124,20 +128,35 @@ format.
 - **Both failure modes are covered:** a truncated member fails the run rather than ending early,
   and asking for gzip on already-decoded bytes fails immediately.
 
-### 4. HTTP source, for servers in the wild
+### 4. HTTP source, for servers in the wild — **`headers` done, the rest deferred**
 
-Four small things, one file: a `headers` option (auth tokens, User-Agent — some networks 403 a
-default agent); fall back to a `Range: bytes=0-0` GET when `HEAD` answers 405; map 304 to "no work"
-and 429/503 to a retryable error rather than a bare `Error`.
+This was planned as four things. Only one of them had a caller, and building the other three would
+have repeated the mistake recorded at the top of this file.
 
-The 405 fallback got cheaper and less urgent: `open()` returns its own stat, so an import never
-issues a HEAD at all. Only `stat()` does, and its caller is the not-yet-built cron poller.
+**Done:** `httpSource({ headers })`, sent on both verbs. A range or etag passed to `open()` is
+applied after them and overrides — a static `range` header winning over a resume's offset would
+resume at the wrong byte, and the test asserts it does not. `Headers` rather than a plain object
+for exactly that: `Range` and `range` are the same header, and only one of the two spellings would
+have been overridden by an object merge. That is the whole of "cannot read a feed behind a header",
+in five lines.
 
-- **Where:** [http.ts](../packages/sources/src/http.ts) — its three `ponytail:`
-  comments are exactly this list.
-- **Done when:** the fixture server can be told to 405 a HEAD and 429 a GET, and `stat()`/`open()`
-  do the right thing on both.
-- **Size:** ~40 lines. Skip proxy support until a feed actually needs one.
+**Deferred, and why** — each is shaped for a caller that does not exist:
+
+- **HEAD → ranged-GET on 405.** `open()` returns its own stat, so an import never issues a HEAD.
+  Only `stat()` does, and its caller is the unbuilt cron poller.
+- **Map 304 to "no work".** Unreachable: nothing sends `if-none-match`. `SourceRef` carries only
+  `etag`, which becomes `if-match`. The poller that would want the other header is feature 7-ish.
+- **429/503 as a retryable error.** *Nothing retries.* A `RetryableError` with no retry loop is
+  `RangeUnsupported` again under a new name.
+
+Build all three together with the poller, against a fixture that can 405 a HEAD and 429 a GET.
+`http.ts` carries one `ponytail:` comment naming the pair.
+
+### 4b. `RunReport` carries the source stat — **done**
+
+`run()` learned the etag and size from `open()`, logged them, and dropped them. A caller cannot
+checkpoint what it has no way to read, and cannot skip an unchanged feed either. `RunReport` now
+ends with `source: SourceStat`. Two lines, and it was listed only as a footnote under feature 5.
 
 ---
 
@@ -152,8 +171,6 @@ offset with the pinned etag.
 - **Where:** [pipeline.ts](../packages/core/src/pipeline.ts). The ports already say all of this;
   only `run()` and the byte counter change. Persisting a checkpoint is the caller's job — the
   example puts it in the same SQLite as the products.
-- **What is missing to build it:** `open()` hands `run()` the etag, and `RunReport` drops it. A
-  caller cannot checkpoint what it has no way to read, so the report has to carry the stat.
 - **The trap:** a byte offset is only a row boundary by luck. Checkpoint the offset of the *last
   byte the parser consumed*, not the last byte fetched, or resume replays or skips a partial row.
   Cheapest correct version: parsers report bytes-consumed-at-row-end; row-level idempotency
@@ -236,5 +253,5 @@ An `EventPublisher` subscriber, never wired into the pipeline.
 
 ## Suggested order
 
-4 is all that is left of tier 1. 5 → 6 make it survivable at 40 GB. Stop there until something
-upstream needs 7 → 11.
+Tier 1 is done. 5 → 6 make it survivable at 40 GB. Stop there until something upstream needs
+7 → 11, and take the rest of 4 with whichever of those wants a poller.

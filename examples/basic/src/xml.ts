@@ -11,8 +11,8 @@
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { xmlRows } from "@gristmill/parsers";
-import { productSchema, summarize, xmlProduct } from "./product.ts";
-import { startFixture, xmlFeed } from "./fixture.ts";
+import { productSchema, summarize, xmlProduct } from "./lib/product.ts";
+import { startFixture, xmlFeed } from "./lib/fixture.ts";
 
 const ROWS = 1_000_000;
 const BATCH_SIZE = 1000;

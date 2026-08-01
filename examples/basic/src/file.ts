@@ -12,8 +12,8 @@ import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";
 import { fileSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
-import { csvProduct, productSchema, summarize } from "./product.ts";
-import { csvFile } from "./fixture.ts";
+import { csvProduct, productSchema, summarize } from "./lib/product.ts";
+import { csvFile } from "./lib/fixture.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;

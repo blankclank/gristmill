@@ -3,7 +3,7 @@
 // rather than asserted — same fields, same output, and everything that differs
 // between CSV and XML is below a `normalize`.
 //
-// The scripts next door are wiring. This is the part worth reading.
+// The scripts one directory up are wiring. This is the part worth reading.
 
 import { z } from "zod";
 import type { RunReport } from "@gristmill/core";

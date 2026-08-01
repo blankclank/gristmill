@@ -17,9 +17,9 @@ import { unlinkSync } from "node:fs";
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
-import { csvProduct, productSchema } from "./product.ts";
-import { csvFeed, startFixture } from "./fixture.ts";
-import { openStore } from "./store.ts";
+import { csvProduct, productSchema } from "./lib/product.ts";
+import { csvFeed, startFixture } from "./lib/fixture.ts";
+import { openStore } from "./lib/store.ts";
 
 // The other examples have no knob; a sweep needs a fresh process per size.
 const ROWS = Number(process.env.ROWS ?? 250_000);
