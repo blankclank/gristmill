@@ -152,6 +152,47 @@ test("a failing sink surfaces instead of being swallowed", async () => {
   );
 });
 
+// The loop is a `for await`, so the cancel is the iterator's on the way out
+// rather than a `reader.cancel()` in the catch. Same socket either way.
+test("a sink that throws closes the source instead of leaving the socket open", async () => {
+  const bytes = new TextEncoder().encode(rowsText(5000));
+  const stat = { size: bytes.byteLength, acceptsRanges: true };
+  let cancelled = false;
+  const source: SourceReader = {
+    async stat() {
+      return stat;
+    },
+    async open() {
+      let at = 0;
+      return {
+        stat,
+        stream: new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (at >= bytes.byteLength) return c.close();
+            c.enqueue(bytes.subarray(at, (at += 64)));
+          },
+          cancel: () => void (cancelled = true),
+        }),
+      };
+    },
+  };
+
+  await assert.rejects(
+    run({
+      source,
+      ref,
+      parse: lines,
+      batchSize: 100,
+      logger: noopLogger,
+      sink: () => {
+        throw new Error("store is down");
+      },
+    }),
+    /store is down/,
+  );
+  assert.equal(cancelled, true);
+});
+
 test("the caller's etag is pinned onto the read, and nothing else is asked", async () => {
   let opened;
   let statted = 0;
