@@ -116,8 +116,8 @@ export function nest(schema: Schema, row: Row): Nested {
 }
 
 export const PRESETS = {
-  /** The default, so existing feed URLs keep working. */
-  legacy:
+  /** A general merchant feed, and what a request without `fields` gets. */
+  catalogue:
     "id,sku,title,description,brand,category,price:priceLocale,currency,stock,ean,url:link,image:imageLink,updatedAt",
   /** GMC's core set: the two shapes a flat feed can't express, nested and repeated. */
   gmc:
@@ -131,9 +131,10 @@ export const PRESETS = {
 } as const;
 
 export type PresetName = keyof typeof PRESETS;
-export const isPreset = (s: string): s is PresetName => s in PRESETS;
+/** `hasOwn`, not `in`: `constructor` is on the prototype and is not a preset. */
+export const isPreset = (s: string): s is PresetName => Object.hasOwn(PRESETS, s);
 
-export const defaultSchema = (): Schema => parseFields(PRESETS.legacy);
+export const defaultSchema = (): Schema => parseFields(PRESETS.catalogue);
 
 /**
  * Pure over (schema, index, seed): each field draws from its own salted stream,

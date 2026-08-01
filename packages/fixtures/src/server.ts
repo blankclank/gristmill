@@ -18,7 +18,7 @@ GET /                       this help
                               a count repeats: img:additionalImage[3], which
                               CSV writes as img_0,img_1,img_2
   preset=${Object.keys(PRESETS).join("|")}
-                              a named field list (default: legacy)
+                              a named field list, used when fields= is absent
 
   format=${FORMATS.join("|")}   (default csv)
   delimiter=;                 override/define the delimiter (required for dsv)
