@@ -12,13 +12,13 @@ import { run } from "@gristmill/core";
 import { fileSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { csvProduct, productSchema, summarize } from "./lib/product.ts";
-import { csvFile } from "./lib/fixture.ts";
+import { csvFile, scratch } from "./lib/fixture.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;
 
 // 53 MB at the default, a gigabyte if you raise it — hence the unlink below.
-const path = await csvFile("/tmp/gristmill-example-feed.csv", ROWS);
+const path = await csvFile(scratch("gristmill-example-feed.csv"), ROWS);
 
 let kept = 0;
 

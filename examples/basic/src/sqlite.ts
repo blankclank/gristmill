@@ -16,12 +16,12 @@ import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { csvProduct, productSchema } from "./lib/product.ts";
-import { csvFeed, startFixture } from "./lib/fixture.ts";
+import { csvFeed, scratch, startFixture } from "./lib/fixture.ts";
 import { openStore } from "./lib/store.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);
 const BATCH_SIZE = 1000;
-const DB = "/tmp/gristmill-example.db";
+const DB = scratch("gristmill-example.db");
 
 for (const suffix of ["", "-wal", "-shm"]) {
   try {

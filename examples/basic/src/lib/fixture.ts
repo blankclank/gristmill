@@ -1,10 +1,23 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { feed, parseFields } from "@gristmill/fixtures";
+
+/**
+ * A path under the repo's own `tmp/`, so an example never litters the host.
+ * The directory is gitignored, hence absent in a fresh clone — creating it is
+ * the reason this is a function and not a constant.
+ */
+export function scratch(name: string): string {
+  const dir = join(import.meta.dirname, "../../../../tmp"); // lib → src → basic → examples → repo
+  mkdirSync(dir, { recursive: true });
+  return join(dir, name);
+}
 
 /**
  * The fixture server, in a child process. It has to be separate: in-process, the

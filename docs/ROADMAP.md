@@ -45,7 +45,7 @@ remaining failure is transport or decode.
 
 ### 1. File `SourceReader` — **done**
 
-`packages/sources/src/file.ts`. `example:file` imports 250k rows off `/tmp`, and a ranged open
+`packages/sources/src/file.ts`. `example:file` imports 250k rows off the repo's `tmp/`, and a ranged open
 splices back into the whole file byte for byte.
 
 Two things the plan did not say, both found while building it:
