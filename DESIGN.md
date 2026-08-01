@@ -22,10 +22,12 @@ useful part.
 ## Hard constraints
 
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
-   batch size, not file size. Everything else follows from this.
+   batch size, not file size. Everything else follows from this — and it holds for every source
+   and format measured **except a gzipped one**, whose footprint scales with the feed and whose
+   container floor doubles when the feed does. Measured, not suspected: see
+   [ROADMAP feature 7](docs/ROADMAP.md).
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
    something buffers — or, on the gzip path, something allocates faster than it is collected.
-   See [ROADMAP feature 7](docs/ROADMAP.md) for the difference and what is left of it.
 3. **Typed chunks.** Downstream code receives `Product[]`, not `unknown[]`. Types derive from
    the schema, never declared twice.
 4. **Source- and sink-swappable.** A feed may live on disk or behind HTTP — object storage
@@ -482,9 +484,10 @@ the gzip path still rises with feed length, and `bench:memory` out to 800 MB say
 is not a read queue: the JS heap is flat at 13–15 MB and every megabyte of the growth is off-heap
 inflate buffers the consumer has already dropped, which a forced collection reclaims. V8 does not
 hurry to collect them because external memory barely registers as pressure. Bounded read-ahead and
-bounded RSS are separate properties, and this pipeline has the first outright and the second only
-where the collector has a reason to run — which no measurement here gave it, since every run was
-unconstrained. [ROADMAP feature 7](docs/ROADMAP.md)
+bounded RSS are separate properties, and this pipeline has the first outright and the second not at
+all on this path: under a container limit with swap off, a plain 1600 MB feed finishes in 96 MB and
+a gzipped one needs 512, having OOM-killed at 384. The floor doubles when the feed does. Collectable
+garbage is still garbage when a cgroup reaches the limit first. [ROADMAP feature 7](docs/ROADMAP.md)
 has what it used to cost.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
@@ -677,11 +680,13 @@ In rough dependency order. Each is a phase, not a sprint.
 2. ~~**Drive `DecompressionStream` by hand**~~ — done, and it was 35 lines rather than the project
    an earlier deadlocked attempt suggested. A gzipped feed now backpressures like a plain one;
    `bench:decompress` measures it and `pipeline.test.ts` pins it.
-3. **Peak RSS on the gzip path.** What driving the inflater by hand did *not* fix, and the only
-   open defect: linear in feed length at ~0.22 MB per MB, all of it off-heap inflate buffers that
-   a forced collection reclaims. "Bounded backpressure" above says why that is a separate property.
-   The next step is the same sweep under a docker memory limit — unconstrained, V8 has no reason to
-   collect, so today's numbers cannot say whether this costs a caller anything at all.
+3. **The gzip path's footprint.** What driving the inflater by hand did *not* fix, and the only open
+   defect: linear in feed length at ~0.22 MB per MB, all of it off-heap inflate buffers that a
+   forced collection reclaims and a cgroup does not wait for. It OOM-kills a container that the
+   same feed uncompressed finishes in 96 MB. Nothing here allocates those buffers, so the fix is
+   either an inflater over `node:zlib` with an output buffer this repo owns, or upstream reporting
+   inflate output to V8 as external pressure. This is the one open item with a caller: constraint 1
+   is what the README sells, and `.gz` is what providers ship.
 4. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
    it was built anyway.
 5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
@@ -692,9 +697,9 @@ In rough dependency order. Each is a phase, not a sprint.
    the caller can replace it wholesale; validation is 5% of a run against the sink's 85%, so there
    is nothing for a worker to win. See "One port, four callbacks".
 
-Which leaves items 1 and 3. That is the honest state of the design: the feature list is closed, the
-defect that bent a hard constraint is closed, and what is left of it is an allocation rate rather
-than a buffer — sized, but not yet measured anywhere it would be made to matter.
+Which leaves items 1 and 3, and 3 is not a polish item. The feature list is closed and the drain is
+closed; what the drain was hiding is a footprint that scales with the feed on the one path where
+this document's first constraint is load-bearing. That is the honest state of the design.
 
 ---
 

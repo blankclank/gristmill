@@ -5,6 +5,11 @@ and grinds them into a normalised store in bounded memory — a 40 GB file runs 
 40 MB one. Memory is a function of batch size, not file size, and read demand reaches the socket:
 a sink that awaits holds the feed back rather than buffering ahead of it.
 
+**One exception, measured and open: a gzipped feed's footprint scales with its length.** A 1.6 GB
+plain feed finishes in a 96 MB container; the same feed gzipped needs 512 MB, and the floor doubles
+when the feed does. Uncompressed feeds of any size, and gzipped ones up to a few hundred MB, are
+unaffected. [ROADMAP feature 7](docs/ROADMAP.md) has the numbers and what a fix would take.
+
 Node 26, pnpm, and no build step: Node strips the types, so every package's `exports` points
 straight at `src/`. Every source and I/O call sits behind a port — `@gristmill/core` ships no
 `node:` import at all, only its colocated tests have one.
