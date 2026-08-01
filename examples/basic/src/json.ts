@@ -10,8 +10,9 @@
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { jsonRows } from "@gristmill/parsers";
+import { startFixture } from "@gristmill/fixtures/spawn";
 import { nestedProduct, productSchema, summarize } from "./lib/product.ts";
-import { jsonFeed, startFixture } from "./lib/fixture.ts";
+import { jsonFeed } from "./lib/fixture.ts";
 
 const ROWS = 1_000_000;
 const BATCH_SIZE = 1000;

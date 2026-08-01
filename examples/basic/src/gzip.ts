@@ -9,8 +9,9 @@
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
+import { startFixture } from "@gristmill/fixtures/spawn";
 import { csvProduct, productSchema, summarize } from "./lib/product.ts";
-import { gzipFeed, startFixture } from "./lib/fixture.ts";
+import { gzipFeed } from "./lib/fixture.ts";
 
 const ROWS = 250_000;
 

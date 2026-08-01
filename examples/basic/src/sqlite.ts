@@ -10,8 +10,9 @@ import { rmSync } from "node:fs";
 import { run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
+import { startFixture } from "@gristmill/fixtures/spawn";
 import { csvProduct, productSchema } from "./lib/product.ts";
-import { csvFeed, scratch, startFixture } from "./lib/fixture.ts";
+import { csvFeed, scratch } from "./lib/fixture.ts";
 import { openStore } from "./lib/store.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);

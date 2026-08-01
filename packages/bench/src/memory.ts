@@ -7,9 +7,9 @@
 // length while the heap stays flat. Fresh child per size: peak RSS never comes down.
 
 import { spawn } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
+import { startFixture } from "@gristmill/fixtures/spawn";
 import { csvRows, jsonRows, jsonlRows, xmlRows } from "@gristmill/parsers";
 
 const SIZES = [200_000, 600_000, 1_200_000];
@@ -112,21 +112,7 @@ if (childFormat && childUrl) {
   if (only && !(FORMATS as readonly string[]).includes(only)) {
     throw new Error(`unknown format: ${only}. Pick from ${FORMATS.join(", ")}.`);
   }
-  const server = fileURLToPath(import.meta.resolve("@gristmill/fixtures/server"));
-  const port = 8000 + Math.floor(Math.random() * 1000);
-  const origin = `http://localhost:${port}`;
-  const proc = spawn(process.execPath, [server], {
-    env: { ...process.env, PORT: String(port) },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  for (let i = 0; i < 100; i++) {
-    try {
-      await fetch(`${origin}/`);
-      break;
-    } catch {
-      await sleep(20);
-    }
-  }
+  const { origin, [Symbol.dispose]: killServer } = await startFixture();
 
   const run = async (format: Format, rows: number, bps?: number) => {
     const url =
@@ -180,5 +166,5 @@ if (childFormat && childUrl) {
     );
   }
 
-  proc.kill();
+  killServer();
 }

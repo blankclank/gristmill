@@ -17,7 +17,8 @@
 import { run } from "@gristmill/core";
 import { csvRows } from "@gristmill/parsers";
 import { httpSource } from "@gristmill/sources";
-import { csvFeed, startFixture } from "./lib/fixture.ts";
+import { startFixture } from "@gristmill/fixtures/spawn";
+import { csvFeed } from "./lib/fixture.ts";
 import { csvProduct, productSchema } from "./lib/product.ts";
 import { openPublisher } from "./lib/publisher.ts";
 

@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./server": "./src/server.ts",
-    "./serve": "./src/serve.ts"
+    "./serve": "./src/serve.ts",
+    "./spawn": "./src/spawn.ts"
   },
   "bin": { "gristmill-fixtures": "./src/server.ts" },
   "dependencies": { "@gristmill/coerce": "workspace:*" },
