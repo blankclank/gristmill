@@ -186,10 +186,26 @@ rows, each read once`.
   callback firing after `sink` returns cannot, and a checkpoint that outlives the rows it counts is
   the one ordering that loses data.
 
-What it costs: the prefix is re-read and re-parsed. Normalize, validate and the sink are skipped,
-which on a feed landing in a database is the expensive end. Buying the network back is a separate,
-format-coupled feature, and it should wait for a measurement that says the network is the
-bottleneck.
+**What it costs, measured.** 500k rows off local disk (~106 MB), one process per row, page cache
+warm. The floor is read + parse + skip, and no resume point gets under it:
+
+| resumed at | counter sink | SQLite sink |
+|---|---|---|
+| 0% (full import) | 1600 ms | 3932 ms |
+| 50% | 1142 ms | 2251 ms |
+| 90% | 766 ms | 988 ms |
+| 99% | 674 ms | 700 ms |
+
+The floor is ~670 ms either way, because it is the same work. Against a free sink that is **41%**
+of a full import; against a real one, **18%** — the more the sink actually does, the less the
+re-read matters, and a database is the case this exists for. So a byte offset's entire prize is
+those last 18 points, and it costs parser byte-accounting, a per-format resync and a CSV header
+replay to win them.
+
+The one case that changes the arithmetic is the network, which this measurement excludes: 106 MB
+read in 670 ms is parse-bound, not I/O-bound, and the same bytes over a metered link are not. A
+large uncompressed CSV from a range-capable source over a slow link is where a byte offset earns
+its complexity — which is the S3 case, so decide it with feature 6 rather than on its own.
 
 - **The trap that survived the redesign:** a resume past the end of the feed reads zero rows and
   looks exactly like a clean finish — the same lesson `fileSource` learned about ranges. `run()`
