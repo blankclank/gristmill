@@ -58,7 +58,7 @@ export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
       if (range) headers.set("range", `bytes=${range.start}-${range.end ?? ""}`);
       // Only a strong tag. RFC 9110 13.1.1 makes If-Match a strong comparison,
       // so sending a weak one asks every compliant origin for a 412 — and nginx
-      // weakens etags on gzip, so the feeds most worth resuming carry one.
+      // weakens etags on gzip, so a large feed is exactly the one carrying it.
       if (ref.etag && !ref.etag.startsWith("W/")) headers.set("if-match", ref.etag);
 
       const res = await fetch(ref.uri, { headers });

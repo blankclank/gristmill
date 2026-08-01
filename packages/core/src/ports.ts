@@ -3,7 +3,7 @@
 /** No `kind`: the caller already picked the adapter. The job envelope carries one — DESIGN.md. */
 export type SourceRef = {
   uri: string;
-  /** Pins the object version. Set it from a checkpoint; a resume splices two files without it. */
+  /** Pins the object version: `open()` refuses a feed that changed since it was read. */
   etag?: string;
 };
 
@@ -11,7 +11,7 @@ export type SourceStat = {
   /** Undefined when the source won't say — chunked HTTP, mainly. */
   size?: number;
   etag?: string;
-  /** False means resume is impossible: on failure, restart from zero. */
+  /** False means the source serves whole bodies only — `open(ref, range)` cannot be honoured. */
   acceptsRanges: boolean;
 };
 
@@ -28,15 +28,15 @@ export interface SourceReader {
   open(ref: SourceRef, range?: { start: number; end?: number }): Promise<SourceOpen>;
 }
 
-/** The source ignored a Range request. Caller must restart from zero. */
+/** The source ignored a Range request and answered with the whole body. */
 export class RangeUnsupported extends Error {
   constructor(uri: string) {
-    super(`source ignored Range, cannot resume: ${uri}`);
+    super(`source ignored Range: ${uri}`);
     this.name = "RangeUnsupported";
   }
 }
 
-/** The object changed since the etag was pinned. Resuming would splice two files. */
+/** The object changed since the etag was pinned. Reading on would splice two versions. */
 export class SourceChanged extends Error {
   constructor(uri: string) {
     super(`source changed since etag was pinned: ${uri}`);

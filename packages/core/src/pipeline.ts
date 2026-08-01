@@ -5,14 +5,9 @@ import { createMetrics, logReport, type Report } from "./metrics.ts";
 import type { SourceReader, SourceRef, SourceStat } from "./ports.ts";
 import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
 
-/** Fresh per batch, so an async sink cannot read a later batch's numbers. */
 export type Ctx = {
   count: (name: string, n?: number) => void;
   log: Logger;
-  /** Rows parsed through the end of this batch, across resumes. Hand back as `startRow`. */
-  rowsRead: number;
-  /** The etag `rowsRead` belongs to. */
-  source: SourceStat;
 };
 
 export type RunReport = Report & { issues: IssueSummary; source: SourceStat };
@@ -24,8 +19,6 @@ type Common<Raw> = {
   batchSize?: number;
   /** Bytes handed to `parse` per read. Default 64 KiB, must be >= 1. */
   chunkBytes?: number;
-  /** Resume: drop this many parsed rows. Safe to under-estimate, fatal to over-estimate. */
-  startRow?: number;
   /** For a compressed *object*, not `Content-Encoding`. Only needed for deflate. */
   decompress?: Decompress;
   /** Cancels the read between batches, never mid-flush. */
@@ -67,14 +60,14 @@ export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
   const {
     source, ref, parse, normalize, schema, decompress, signal,
-    batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500, startRow = 0,
+    batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
-  if (!(startRow >= 0)) throw new Error(`startRow must not be negative, got: ${startRow}`);
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? (opts.quiet ? noopLogger : createLogger())).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
   const count = (name: string, n?: number) => metrics.count(name, n);
+  const ctx: Ctx = { count, log };
   const issues = emptyIssues();
 
   signal?.throwIfAborted();
@@ -82,15 +75,8 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   const { stream: body, stat } = await phase("open", () => source.open(ref));
   log.info("source", {
     sizeMb: stat.size === undefined ? "unknown" : +(stat.size / 1e6).toFixed(1),
-    resumable: stat.acceptsRanges,
     etag: stat.etag,
   });
-
-  if (startRow > 0) {
-    log.info("resuming", { startRow, pinned: ref.etag });
-    if (!ref.etag) log.warn("resuming without a pinned etag — a changed feed skips the wrong rows");
-  }
-  let toSkip = startRow;
 
   let bytes = 0;
   let lastBytes = 0;
@@ -168,7 +154,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     let validateMs = 0;
     if (schema) {
       const t = metrics.now();
-      rows = await validateBatch(schema, inputs, startRow + rowsSeen, issues, sampleIssues);
+      rows = await validateBatch(schema, inputs, rowsSeen, issues, sampleIssues);
       validateMs = metrics.now() - t;
       metrics.record("validate", validateMs);
     } else {
@@ -176,7 +162,7 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     }
 
     const sinkAt = metrics.now();
-    await sink(rows, { count, log, source: stat, rowsRead: startRow + rowsSeen + batch.length });
+    await sink(rows, ctx);
     const sinkMs = metrics.now() - sinkAt;
     metrics.record("sink", sinkMs);
 
@@ -209,29 +195,18 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   let reader: ReadableStreamDefaultReader<Raw> | undefined;
   try {
     const input = await decompressed(counted, decompress);
-    reader = parse(input, { count, log, source: stat, rowsRead: startRow }).getReader();
+    reader = parse(input, ctx).getReader();
     for (;;) {
       const { done, value } = await reader.read();
       // Before `done`: a cancelled read also reports done.
       signal?.throwIfAborted();
       if (done) break;
       if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
-      if (toSkip > 0) {
-        toSkip--;
-        continue;
-      }
       batch.push(value);
       if (batch.length >= batchSize) await flush();
     }
     if (batch.length) await flush();
     else closeReadWindow();
-    // A run that sank nothing looks exactly like one that finished.
-    if (toSkip > 0) {
-      throw new Error(
-        `resume at row ${startRow}, but the feed ended after ${startRow - toSkip} rows`,
-      );
-    }
-    if (startRow > 0) metrics.count("rowsSkipped", startRow);
   } catch (err) {
     await reader?.cancel().catch(() => {});
     if (signal?.aborted && err === signal.reason) {

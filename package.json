@@ -15,7 +15,6 @@
     "example:xml": "node examples/basic/src/xml.ts",
     "example:gzip": "node examples/basic/src/gzip.ts",
     "example:file": "node examples/basic/src/file.ts",
-    "example:resume": "node examples/basic/src/resume.ts",
     "example:sqlite": "node examples/basic/src/sqlite.ts",
     "bench:validators": "node packages/bench/src/validators.ts",
     "bench:coerce": "node packages/bench/src/coerce-placement.ts",

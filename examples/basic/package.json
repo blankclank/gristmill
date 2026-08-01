@@ -8,7 +8,6 @@
     "start:xml": "node src/xml.ts",
     "start:gzip": "node src/gzip.ts",
     "start:file": "node src/file.ts",
-    "start:resume": "node src/resume.ts",
     "start:sqlite": "node src/sqlite.ts"
   },
   "dependencies": {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Decompress } from "./decompress.ts";
-import { run, type Ctx } from "./pipeline.ts";
+import { run } from "./pipeline.ts";
 import type { SourceReader } from "./ports.ts";
 
 const memorySource = (text: string, chunkSize = 64): SourceReader => {
@@ -140,12 +140,12 @@ test("the caller's etag is pinned onto the read, and nothing else is asked", asy
   };
   await run({
     source: spy,
-    ref: { uri: "mem://feed", etag: 'W/"from-checkpoint"' },
+    ref: { uri: "mem://feed", etag: 'W/"pinned"' },
     parse: lines,
     quiet: true,
     sink: () => {},
   });
-  assert.equal(opened, 'W/"from-checkpoint"');
+  assert.equal(opened, 'W/"pinned"');
   assert.equal(statted, 0);
 });
 
@@ -240,143 +240,6 @@ test("row numbers in issues are absolute, not batch-relative", async () => {
   });
   assert.deepEqual(report.issues.sample.map((s) => s.row).slice(0, 3), [1, 3, 5]);
   assert.equal(report.issues.sample.at(-1)!.row, 299);
-});
-
-test("an interrupted run resumes from its checkpoint, losing and repeating no rows", async () => {
-  const got: string[] = [];
-  let checkpoint = 0;
-
-  await assert.rejects(
-    run({
-      source: memorySource(rowsText(50)),
-      ref,
-      parse: lines,
-      batchSize: 10,
-      quiet: true,
-      sink(batch, ctx) {
-        if (got.length >= 20) throw new Error("crash");
-        got.push(...batch);
-        checkpoint = ctx.rowsRead;
-      },
-    }),
-    /crash/,
-  );
-  assert.equal(checkpoint, 20);
-
-  const report = await run({
-    source: memorySource(rowsText(50)),
-    ref,
-    parse: lines,
-    batchSize: 10,
-    startRow: checkpoint,
-    quiet: true,
-    sink(batch) {
-      got.push(...batch);
-    },
-  });
-
-  assert.deepEqual(got, rowsText(50).split("\n"));
-  assert.equal(report.rows, 30);
-});
-
-test("the sink gets the etag its checkpoint belongs to", async () => {
-  let seen: { rows: number; etag?: string } | undefined;
-  await assert.rejects(
-    run({
-      source: memorySource(rowsText(50)),
-      ref,
-      parse: lines,
-      batchSize: 10,
-      quiet: true,
-      sink(_batch, ctx) {
-        seen = { rows: ctx.rowsRead, etag: ctx.source.etag };
-        throw new Error("crash");
-      },
-    }),
-    /crash/,
-  );
-  assert.deepEqual(seen, { rows: 10, etag: 'W/"mem"' });
-});
-
-test("each batch gets its own ctx, so a deferred read cannot see a later one", async () => {
-  const stashed: Ctx[] = [];
-  await run({
-    source: memorySource(rowsText(30)),
-    ref,
-    parse: lines,
-    batchSize: 10,
-    quiet: true,
-    sink: (_batch, ctx) => void stashed.push(ctx),
-  });
-  assert.deepEqual(stashed.map((c) => c.rowsRead), [10, 20, 30]);
-});
-
-test("a resumed run says how many rows it skipped", async () => {
-  const report = await run({
-    source: memorySource(rowsText(50)),
-    ref,
-    parse: lines,
-    startRow: 20,
-    quiet: true,
-    sink: () => {},
-  });
-  assert.equal(report.rows, 30);
-  assert.equal(report.counts.rowsSkipped, 20);
-  assert.equal(report.bytes, new TextEncoder().encode(rowsText(50)).byteLength);
-});
-
-test("a checkpoint counts rows read, not rows kept", async () => {
-  let last = 0;
-  await run({
-    source: memorySource(rowsText(100)),
-    ref,
-    parse: lines,
-    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
-    schema: evenNumbers,
-    batchSize: 100,
-    quiet: true,
-    sink(batch, ctx) {
-      assert.equal(batch.length, 50);
-      last = ctx.rowsRead;
-    },
-  });
-  assert.equal(last, 100);
-});
-
-test("issue rows stay absolute across a resume", async () => {
-  const report = await run({
-    source: memorySource(rowsText(300)),
-    ref,
-    parse: lines,
-    normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
-    schema: evenNumbers,
-    batchSize: 100,
-    startRow: 200,
-    quiet: true,
-    sink: () => {},
-  });
-  assert.equal(report.issues.sample[0]!.row, 201);
-});
-
-test("resuming past the end fails instead of reporting a clean finish", async () => {
-  await assert.rejects(
-    run({
-      source: memorySource(rowsText(5)),
-      ref,
-      parse: lines,
-      startRow: 10,
-      quiet: true,
-      sink: () => {},
-    }),
-    /feed ended after 5 rows/,
-  );
-});
-
-test("a negative startRow is refused, not silently floored", async () => {
-  await assert.rejects(
-    run({ source: memorySource(rowsText(5)), ref, parse: lines, startRow: -1, sink: () => {} }),
-    /startRow must not be negative/,
-  );
 });
 
 test("without a schema, transform in parse — the element type follows", async () => {
@@ -788,10 +651,9 @@ test("a feed too short to hold the magic is passed through", async () => {
   assert.deepEqual(seen, ["x"]);
 });
 
-test("an aborted run rejects with the reason, and its checkpoint still resumes", async () => {
+test("an aborted run rejects with the reason, after the batch in flight lands", async () => {
   const stop = new AbortController();
   const got: string[] = [];
-  let checkpoint = 0;
 
   await assert.rejects(
     run({
@@ -801,28 +663,14 @@ test("an aborted run rejects with the reason, and its checkpoint still resumes",
       batchSize: 10,
       quiet: true,
       signal: stop.signal,
-      sink(batch, ctx) {
+      sink(batch) {
         got.push(...batch);
-        checkpoint = ctx.rowsRead;
         if (got.length >= 20) stop.abort();
       },
     }),
     (err: unknown) => err === stop.signal.reason,
   );
-  assert.equal(got.length, 20);
-  assert.equal(checkpoint, 20);
-
-  const report = await run({
-    source: memorySource(rowsText(50)),
-    ref,
-    parse: lines,
-    batchSize: 10,
-    startRow: checkpoint,
-    quiet: true,
-    sink: (b) => void got.push(...b),
-  });
-  assert.deepEqual(got, rowsText(50).split("\n"));
-  assert.equal(report.rows, 30);
+  assert.deepEqual(got, rowsText(50).split("\n").slice(0, 20));
 });
 
 test("a signal already aborted opens nothing", async () => {

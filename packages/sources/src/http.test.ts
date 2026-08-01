@@ -99,7 +99,7 @@ test("open: etag mismatch is refused, match is served", async () => {
 test("open: a weak etag is still a guard, without asking for a 412", async () => {
   // RFC 9110 13.1.1 makes If-Match a strong comparison, so sending a weak tag
   // asks a compliant origin to refuse every time — and nginx weakens etags on
-  // gzip, so the feeds most worth resuming are the ones carrying one.
+  // gzip, so a large feed is exactly the one carrying it.
   const ref = { uri: uri("bytes=1000&etag=weak") } as const;
   const { etag } = await src.stat(ref);
   assert.ok(etag?.startsWith('W/'), `fixture served a strong etag: ${etag}`);

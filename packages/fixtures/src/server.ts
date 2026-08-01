@@ -27,7 +27,7 @@ GET /                       this help
   rows=100000                 row count (default 1000)
   bytes=5000000               produce exactly N bytes instead of N rows. Also what
                               enables Content-Length + Range/206 (offsets need a
-                              known total). Without it: chunked and unresumable.
+                              known total). Without it: chunked, and no ranges.
   from=0                      first row index
   seed=1                      deterministic content seed
   bad=0.01                    fraction of rows that fail validation but keep the

@@ -3,9 +3,9 @@ import type { Fields, Logger } from "./logger.ts";
 export type Phase = string;
 
 export type Report = {
-  /** Rows delivered to the sink. On a resume the skipped prefix is in `counts.rowsSkipped`. */
+  /** Rows parsed out of the feed, whether or not validation kept them. */
   rows: number;
-  /** Bytes read, prefix included — so on a resume this covers more rows than `rows` does. */
+  /** Wire bytes, counted before any decompression. */
   bytes: number;
   ms: number;
   rowsPerSec: number;

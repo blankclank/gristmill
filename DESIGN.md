@@ -55,7 +55,7 @@ interface Lease {
   deadLetter(reason: string): Promise<void>;
 }
 
-// 2. Where the bytes live. Ranged read is required for resumability.
+// 2. Where the bytes live. `acceptsRanges` says whether a partial read is possible.
 //    No `kind` on the ref: the caller already picked the adapter. The envelope
 //    above carries it, because a router reading one does have to choose.
 type SourceStat = { size?: number; etag?: string; acceptsRanges: boolean };
@@ -81,7 +81,7 @@ duplicates rows.
 
 `run()` calls `open()` and nothing else. Statting first cost an HTTP HEAD per import to learn what
 the GET's own headers already said, and the etag it pinned onto a read issued microseconds later
-guarded a window nothing can go wrong in. The pin that matters is `ref.etag` from a checkpoint,
+guarded a window nothing can go wrong in. The pin that matters is `ref.etag` from a previous read,
 and `open` takes it directly.
 
 ### The job envelope
@@ -139,12 +139,7 @@ This is why `Lease.heartbeat()` is in the port and not an implementation detail.
 - **DLQ after N attempts** with the reason. A poison feed must not block the queue forever, and
   it must not be silently dropped either.
 
-### Checkpointing, resume, and backpressure upstream
-
-If a worker dies at row 30M of 45M, restarting from zero is unacceptable. Persist
-`{ jobId, byteOffset, rowsDone }` every batch and reopen with a byte range. **Gzipped sources are
-not range-resumable** without an index — either store feeds uncompressed or accept full restart
-for `.gz`. Worth deciding early; it affects the storage bill.
+### Backpressure upstream
 
 Extend backpressure to job intake too: a fixed-size worker pool, prefetch limited to pool
 capacity. `Promise.all` over jobs is the same bug as `.text()` over a file, one level up.
@@ -198,7 +193,7 @@ JobIngress -> lease -> SourceReader.open(ref, range?)
   -> batch   (1000 rows)
   -> normalize                          ->  plain objects
   -> validate (per batch)               ->  Product[] + Issue[]
-  -> sink (one txn) + checkpoint
+  -> sink (one txn)
   -> EventPublisher.emit(progress)      (throttled)
   -> lease.ack()
 ```
@@ -539,8 +534,8 @@ In rough dependency order. Each is a phase, not a sprint.
 
 1. **Re-benchmark properly, with repeats.** The tables above are single runs taken to confirm the
    pipeline works, not careful measurements. The rankings held; the numbers deserve better.
-2. **`SourceReader` S3 adapter.** Ranged reads plus checkpoint/resume. The port already takes a
-   range; nothing persists a cursor yet.
+2. **`SourceReader` S3 adapter.** `GetObject` is the whole of what `run()` asks for. The port
+   already takes a range, and still nothing calls it with one.
 3. **`JobIngress` port and one queue adapter.** Heartbeat, retry, DLQ.
 4. **JSONL parser**, behind the same interface as CSV and XML.
 5. **Kafka adapter.** Pause/resume, offset commit on completion.

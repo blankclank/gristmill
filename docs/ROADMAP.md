@@ -22,16 +22,15 @@ like progress.
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
-| Resume | done — `run({ startRow })`, by row; `ctx.rowsRead` is the checkpoint |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
 | S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:
 
-- `run()` **never passes a range**, and after feature 5 it still does not — resume turned out to be
-  a row count, not a byte offset. The `SourceReader` range parameter, `SourceStat.acceptsRanges` and
-  `RangeUnsupported` remain a port with no caller. `fileSource` and `httpSource` both implement and
-  test ranges that nothing in the pipeline asks for; S3 (feature 6) is the first thing that might.
+- `run()` **never passes a range.** The `SourceReader` range parameter, `SourceStat.acceptsRanges`
+  and `RangeUnsupported` remain a port with no caller. `fileSource` and `httpSource` both implement
+  and test ranges that nothing in the pipeline asks for; S3 (feature 6) is the first thing that
+  might.
 - The encoding / `decompress` / file-source work described in an earlier session **was not in this
   tree**. No commit, no stash, no recoverable blob. All three have since been rebuilt from scratch,
   as features 1 to 3.
@@ -52,7 +51,7 @@ splices back into the whole file byte for byte.
 Two things the plan did not say, both found while building it:
 
 - **A range starting past the end has to throw.** `createReadStream` answers it with an empty
-  stream, and a resume that reads zero bytes looks exactly like a feed that finished.
+  stream, and a ranged read of zero bytes looks exactly like a feed that finished.
 - **`@gristmill/adapter-file` was never created.** The split that matters is dependency weight,
   not adapter count: `fetch` and `node:fs` are both already there, so `adapter-fetch` became
   `@gristmill/sources` and holds both. S3 still gets its own package — nobody should install the
@@ -136,10 +135,10 @@ This was planned as four things. Only one of them had a caller, and building the
 have repeated the mistake recorded at the top of this file.
 
 **Done:** `httpSource({ headers })`, sent on both verbs. A range or etag passed to `open()` is
-applied after them and overrides — a static `range` header winning over a resume's offset would
-resume at the wrong byte, and the test asserts it does not. `Headers` rather than a plain object
-for exactly that: `Range` and `range` are the same header, and only one of the two spellings would
-have been overridden by an object merge. That is the whole of "cannot read a feed behind a header",
+applied after them and overrides — a static `range` header winning over the offset `open()` was
+handed would read the wrong bytes, and the test asserts it does not. `Headers` rather than a plain
+object for exactly that: `Range` and `range` are the same header, and only one of the two spellings
+would have been overridden by an object merge. That is the whole of "cannot read a feed behind a header",
 in five lines.
 
 **Deferred, and why** — each is shaped for a caller that does not exist:
@@ -157,98 +156,19 @@ Build all three together with the poller, against a fixture that can 405 a HEAD 
 ### 4b. `RunReport` carries the source stat — **done**
 
 `run()` learned the etag and size from `open()`, logged them, and dropped them. A caller cannot
-checkpoint what it has no way to read, and cannot skip an unchanged feed either. `RunReport` now
-ends with `source: SourceStat`. Two lines, and it was listed only as a footnote under feature 5.
+skip an unchanged feed without them. `RunReport` now ends with `source: SourceStat`. Two lines.
 
 ---
 
 ## Tier 2 — survive a 40 GB feed (a week)
 
-### 5. Checkpoint and resume — **done, by row and not by byte**
-
-`run({ startRow })` drops that many parsed rows before the sink, and `ctx.rowsRead` is the number to
-store. `example:resume` dies at row 100k of 250k and finishes with `100,000 + 150,000 = 250,000
-rows, each read once`.
-
-**The planned design does not fit this codebase, and the reason is worth keeping.** It was
-`start?: number` as a byte offset plus an `onCheckpoint` callback. Three things were wrong with it:
-
-- **Parsers count characters, not bytes.** [csv.ts](../packages/parsers/src/csv.ts)'s `buf` is a
-  string and `drain()` returns a character index; xml.ts's `consumed` is a character count for
-  error positions. "Parsers report bytes-consumed-at-row-end" means maintaining a char→byte map on
-  the hot path, in the component whose stated principle is that bytes are not its business
-  ([decompress.ts](../packages/core/src/decompress.ts)).
-- **The offset alone is not enough to reopen with.** CSV must resync to a newline *and replay the
-  header* the parser learned from row 1; XML cannot resume mid-document without the element stack;
-  gzip has no seek index; a chunked response has no ranges. Three of the four source/format pairs
-  we ship cannot do it. A row count works on all of them.
-- **`onCheckpoint` would have been a fourth port with no caller.** `Ctx` already reaches `sink`, so
-  the number goes there — and only there can the caller commit it *inside its own transaction*. A
-  callback firing after `sink` returns cannot, and a checkpoint that outlives the rows it counts is
-  the one ordering that loses data.
-
-**What it costs, measured.** 500k rows off local disk (~106 MB), one process per row, page cache
-warm. The floor is read + parse + skip, and no resume point gets under it:
-
-| resumed at | counter sink | SQLite sink |
-|---|---|---|
-| 0% (full import) | 1600 ms | 3932 ms |
-| 50% | 1142 ms | 2251 ms |
-| 90% | 766 ms | 988 ms |
-| 99% | 674 ms | 700 ms |
-
-The floor is ~670 ms either way, because it is the same work. Against a free sink that is **41%**
-of a full import; against a real one, **18%** — the more the sink actually does, the less the
-re-read matters, and a database is the case this exists for. So a byte offset's entire prize is
-those last 18 points, and it costs parser byte-accounting, a per-format resync and a CSV header
-replay to win them.
-
-The one case that changes the arithmetic is the network, which this measurement excludes: 106 MB
-read in 670 ms is parse-bound, not I/O-bound, and the same bytes over a metered link are not. A
-large uncompressed CSV from a range-capable source over a slow link is where a byte offset earns
-its complexity — which is the S3 case, so decide it with feature 6 rather than on its own.
-
-- **The trap that survived the redesign:** a resume past the end of the feed reads zero rows and
-  looks exactly like a clean finish — the same lesson `fileSource` learned about ranges. `run()`
-  throws instead, naming both numbers.
-- **Not resumable and it says so:** resuming without `ref.etag` logs a warning, because skipping N
-  rows of a feed that has since changed skips the wrong N. With the etag pinned, `open()` already
-  412s into `SourceChanged`.
-- **gzip resumes fine**, contrary to what this said when the plan was byte-based. Nothing seeks.
-- **Size:** 12 lines in `run()`, none anywhere else. No parser change, no source change.
-
-Four things a review of the shipped feature turned up, all now fixed:
-
-- **A checkpoint is two halves and only one reached the sink.** `ctx.rowsRead` was there; the etag
-  it belongs to was only in `RunReport` — and a crashing run never returns one, which is the run
-  whose checkpoint matters. `ctx.source` carries the stat now, so both go into one transaction.
-  The example had been working around it with a pre-flight `stat()`, which is the stat-then-get
-  race `run()` argues against in its own comment.
-- **Pinning a weak etag asked every compliant origin for a 412.** RFC 9110 13.1.1 makes `If-Match`
-  a strong comparison, so `W/"..."` can never match — and nginx weakens etags on gzip, so the feeds
-  most worth resuming are the ones carrying one. `httpSource` now sends `If-Match` only for a
-  strong tag and always compares the etag on the response, which is a guard no server can get
-  wrong. The old behaviour passed its test only because the fixture compared by string equality;
-  the fixture does strong comparison now and `etag=weak` makes the refusing server reachable.
-- **`rows` and `bytes` measure different spans on a resume** — 1000-row feed resumed at 900 reported
-  `rows=100, bytes=7889`, the whole file, because the re-read prefix is counted. Both are honest
-  alone and misleading together, so `counts.rowsSkipped` now names the difference.
-- **One mutated `Ctx` meant a deferred read saw a later batch's number** — a checkpoint ahead of the
-  rows actually written. It is allocated per batch now, one object per 1000 rows.
-
-Left alone: `startRow: 1.5` is accepted and skips 2. Only reachable from a corrupted checkpoint,
-and `chunkBytes` is lax in exactly the same way.
-
 ### 6. S3 `SourceReader`
 
 `@aws-sdk/client-s3`, `HeadObject` for `stat()`, `GetObject` with a `Range` header for `open()`.
 
-- **The reason for putting it after 5 did not survive 5.** It read "ranged reads with nobody to
-  resume them is the port-with-no-caller mistake again — build it once a checkpoint exists to use
-  it." Resume turned out to be a row count, so no checkpoint will ever call `open(ref, range)`.
-  Ranges are still a port with no caller, and S3 does not change that: `GetObject` without a
-  `Range` is the whole of what `run()` asks for. Implement the range parameter here because the
-  interface has it, or leave it throwing — but do not build it believing something calls it.
+- **Ranges are a port with no caller, and S3 does not change that.** `GetObject` without a `Range`
+  is the whole of what `run()` asks for. Implement the range parameter here because the interface
+  has it, or leave it throwing — but do not build it believing something calls it.
 - **Budget more than the port suggests** — the SDK's stream type, retry config and credential chain
   are the work, not the two calls.
 - **Done when:** an `example:s3` differs from `example:csv` by one import and one line, the way
@@ -284,8 +204,8 @@ Redis Streams or BullMQ first: native DLQ, simplest correct lease. The whole poi
 must decouple, heartbeat must renew the lease mid-job. Needs a `processed_jobs` dedupe table
 alongside it, or at-least-once delivery imports the same feed twice.
 
-`IngestJob` predates feature 5 and has nowhere to put a checkpoint, so a redelivered job restarts
-from zero. Add `startRow` to it when this is built — and bump `v`, which is what it is for.
+A redelivered job restarts from zero — `run()` reads a feed whole or not at all, so the dedupe
+table is the only thing standing between at-least-once delivery and a doubled import.
 
 ### 9. JSONL parser
 
@@ -333,5 +253,5 @@ import the test rig.
 
 ## Suggested order
 
-Tier 1 and 5 are done. 6 is what is left of tier 2. Stop there until something upstream needs
+Tier 1 is done. 6 is what is left of tier 2. Stop there until something upstream needs
 7 → 11, and take the rest of 4 with whichever of those wants a poller.

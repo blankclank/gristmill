@@ -22,8 +22,7 @@ async function statOf(path: string): Promise<SourceStat & { size: number }> {
 }
 
 /**
- * No RangeUnsupported: a file always has ranges, which makes this the cheapest
- * place to build resume.
+ * No RangeUnsupported: a file always has ranges.
  *
  * ponytail: no directory or glob handling. One path, one feed.
  */
@@ -36,7 +35,7 @@ export function fileSource(): SourceReader {
       const stat = await statOf(path);
 
       if (ref.etag !== undefined && ref.etag !== stat.etag) throw new SourceChanged(ref.uri);
-      // createReadStream answers this with an empty stream, and a resume reading
+      // createReadStream answers this with an empty stream, and a ranged read of
       // zero bytes looks exactly like a feed that finished.
       if (range && range.start >= stat.size) {
         throw new Error(`range starts past the end of ${ref.uri}: ${range.start} >= ${stat.size}`);

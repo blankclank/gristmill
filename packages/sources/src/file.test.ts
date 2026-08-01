@@ -39,8 +39,8 @@ test("open: a file:// URL and a bare path are the same source", async () => {
 });
 
 test("open: ranged reads splice back into the whole file", async () => {
-  // The same assertion the HTTP suite makes: resume depends on the two adapters
-  // agreeing byte for byte.
+  // The same assertion the HTTP suite makes: ranged reads are only useful if
+  // the two adapters agree byte for byte.
   const path = write("ranged.bin", "abcdefghij");
   const whole = await drain(await src.open({ uri: path }));
 
