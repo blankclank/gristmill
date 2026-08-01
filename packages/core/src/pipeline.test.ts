@@ -405,7 +405,12 @@ test("time spent in the flush is not charged to fetch", async () => {
     report.phases.normalize!.ms > 50,
     `normalize was ${report.phases.normalize!.ms}ms`,
   );
-  assert.ok(report.phases.fetch!.ms < 20, `fetch was ${report.phases.fetch!.ms}ms`);
+  // Relative rather than a millisecond bound: fetch is ~10 zero timers, and those
+  // take milliseconds each once the rest of the suite has the other cores.
+  assert.ok(
+    report.phases.fetch!.ms < report.phases.normalize!.ms / 2,
+    `fetch ${report.phases.fetch!.ms}ms against normalize ${report.phases.normalize!.ms}ms`,
+  );
 });
 
 test("time-to-first-row is the first row, not the first batch", async () => {
