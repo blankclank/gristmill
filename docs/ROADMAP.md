@@ -256,7 +256,21 @@ Four things the plan did not say:
   has the identical hole and answers worse: a truncated CSV row is padded to the header and
   emitted as a row, silently, with no `onSkip` at all. XML and JSON catch truncation only because
   each has a closing token to miss. The check that covers all four is above the parser — bytes
-  read against `SourceStat.size`, both already on `RunReport` since 4b. Nothing calls it today.
+  read against `SourceStat.size`, both already on `RunReport` since 4b. `run()` now makes it,
+  throwing `TruncatedRead` — which cost `httpSource` its `content-length` on any body carrying a
+  `content-encoding`, since `fetch` decodes those and the stated length then counts bytes nobody
+  receives. Unknown beats wrong: that is the number the read is held to.
+
+  **Measured after building it, and it does not fire for `httpSource` at all.** undici rejects a
+  body short of its `content-length` with `terminated` before the check is reached, and clamps a
+  long one to the stated length, so `bytes === size` there by construction; a chunked feed states
+  no size. What it does catch is `fileSource`, where `statOf` runs once at open and the read lasts
+  as long as the import: a 300k-row feed appended to mid-read imported 600k rows, and one
+  truncated mid-read imported 78,632 of 300,000 — both clean successes before, both now
+  `TruncatedRead`. That is the case worth having, plus every future source that ends a stream
+  politely. It costs `parse` an implicit contract: a parser that closes before EOF now fails the
+  run. All four drain, including a JSON document with `"meta"` after the rows array and an XML
+  one with a sibling block after the items.
 - **It is already at its ceiling, which `jsonRows` is not.** Measured: 667k rows/s against 648k
   for buffering the whole file and splitting it in memory — a 3% spread, i.e. nothing. `jsonRows`
   reaches 60% of `JSON.parse` over the buffered document and the gap is the envelope walk; here

@@ -336,8 +336,10 @@ This is worth stating precisely, because "JSONL is the weak one" overstates it. 
 hole and answers worse:** a truncated CSV row is padded to the header and emitted as a row, with no
 `onSkip` at all. XML and JSON detect truncation only because each has a closing token to miss. The
 check that covers all four lives above the parser — bytes read against `SourceStat.size`, both of
-which `RunReport` has carried since the source stat landed. Nothing in `run()` compares them today;
-a caller that cares can, and no parser can do it for them.
+which `RunReport` has carried since the source stat landed. `run()` compares them and throws
+`TruncatedRead`, because no parser can do it for them. A source that states no size gets no check,
+and `httpSource` now states none for a `content-encoding` body: `fetch` decodes those, so its
+length counts bytes nobody receives.
 
 ### The first conclusion was that XML keeps its dependency. That was wrong.
 

@@ -8,7 +8,12 @@ export type SourceRef = {
 };
 
 export type SourceStat = {
-  /** Undefined when the source won't say — chunked HTTP, mainly. */
+  /**
+   * The object's size, not a ranged slice's — a 206 reports the whole. `run()`
+   * never ranges, so it holds its read to this exactly. Undefined when the
+   * source won't say: chunked HTTP, mainly, and any body a `content-encoding`
+   * is decoded out of, where the stated length counts bytes nobody sees.
+   */
   size?: number;
   etag?: string;
   /** False means the source serves whole bodies only — `open(ref, range)` cannot be honoured. */
@@ -33,6 +38,14 @@ export class RangeUnsupported extends Error {
   constructor(uri: string) {
     super(`source ignored Range: ${uri}`);
     this.name = "RangeUnsupported";
+  }
+}
+
+/** The body ended before the size the source stated. Its own class so a caller can be lenient. */
+export class TruncatedRead extends Error {
+  constructor(uri: string, bytes: number, size: number) {
+    super(`truncated read of ${uri}: ${bytes} of ${size} bytes`);
+    this.name = "TruncatedRead";
   }
 }
 

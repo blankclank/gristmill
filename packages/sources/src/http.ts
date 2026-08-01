@@ -12,7 +12,10 @@ function statOf(res: Response): SourceStat {
   // On a 206 `content-length` is the slice; `*` for the total means unknown,
   // which is not the same as "it shrank".
   const total = res.headers.get("content-range")?.split("/")[1];
-  const raw = total === "*" ? null : (total ?? res.headers.get("content-length"));
+  // `fetch` decodes `content-encoding`, so the stated length counts compressed
+  // bytes nobody receives. Unknown beats wrong: `run()` holds the read to it.
+  const stated = res.headers.get("content-encoding") ? null : res.headers.get("content-length");
+  const raw = total === "*" ? null : (total ?? stated);
   const size = raw === null ? NaN : Number(raw);
   return {
     size: Number.isFinite(size) ? size : undefined,

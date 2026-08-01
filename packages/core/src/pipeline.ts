@@ -2,7 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { decompressed, type Decompress } from "./decompress.ts";
 import { createLogger, type Logger } from "./logger.ts";
 import { createMetrics, logReport, type Report } from "./metrics.ts";
-import type { SourceReader, SourceRef, SourceStat } from "./ports.ts";
+import { TruncatedRead, type SourceReader, type SourceRef, type SourceStat } from "./ports.ts";
 import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
 
 export type Ctx = {
@@ -206,6 +206,12 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     }
     if (batch.length) await flush();
     else closeReadWindow();
+    // A short read can parse clean, so no parser is the place to catch it.
+    // Throws: a resolved promise means the caller upserts a partial feed, and a
+    // full-mode import missing its tail deletes by omission.
+    if (stat.size !== undefined && bytes !== stat.size) {
+      throw new TruncatedRead(ref.uri, bytes, stat.size);
+    }
   } catch (err) {
     await reader?.cancel().catch(() => {});
     if (signal?.aborted && err === signal.reason) {

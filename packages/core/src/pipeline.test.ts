@@ -5,7 +5,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Decompress } from "./decompress.ts";
 import { noopLogger } from "./logger.ts";
 import { run } from "./pipeline.ts";
-import type { SourceReader } from "./ports.ts";
+import { TruncatedRead, type SourceReader } from "./ports.ts";
 
 const memorySource = (text: string, chunkSize = 64): SourceReader => {
   const bytes = new TextEncoder().encode(text);
@@ -89,6 +89,33 @@ test("a remainder smaller than one batch still flushes", async () => {
     sink: (b) => void batches.push(b.length),
   });
   assert.deepEqual(batches, [5]);
+});
+
+test("a body shorter than the source stated fails the run", async () => {
+  // Restated size only: the rows still parse, which is the whole problem.
+  const resize = (text: string, size: number | undefined): SourceReader => {
+    const inner = memorySource(text);
+    return {
+      stat: (r) => inner.stat(r),
+      async open(r) {
+        const { stream, stat } = await inner.open(r);
+        return { stream, stat: { ...stat, size } };
+      },
+    };
+  };
+
+  await assert.rejects(
+    run({ source: resize(rowsText(10), 9999), ref, parse: lines, logger: noopLogger, sink() {} }),
+    TruncatedRead,
+  );
+  // A source that won't say has nothing to check against.
+  await run({
+    source: resize(rowsText(10), undefined),
+    ref,
+    parse: lines,
+    logger: noopLogger,
+    sink() {},
+  });
 });
 
 test("ctx.count lands in the returned report", async () => {

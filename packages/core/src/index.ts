@@ -1,5 +1,5 @@
 export type { SourceRef, SourceStat, SourceOpen, SourceReader } from "./ports.ts";
-export { RangeUnsupported, SourceChanged } from "./ports.ts";
+export { RangeUnsupported, SourceChanged, TruncatedRead } from "./ports.ts";
 export { createLogger, noopLogger, LEVELS, type Logger, type Level, type Fields } from "./logger.ts";
 export { createMetrics, logReport, type Report } from "./metrics.ts";
 export {

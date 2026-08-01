@@ -160,6 +160,8 @@ test("open: a gzipped object arrives compressed, a gzipped encoding does not", a
   const object = await drain(await src.open({ uri: uri("rows=100&gzip=1") }));
   assert.deepEqual([object[0], object[1]], [0x1f, 0x8b]);
 
-  const transport = await drain(await src.open({ uri: uri("rows=100&gzip=transport") }));
-  assert.match(new TextDecoder().decode(transport.subarray(0, 20)), /^id,/);
+  const encoded = await src.open({ uri: uri("rows=100&gzip=transport") });
+  // `content-length` counted the compressed bytes, and fetch already undid that.
+  assert.equal(encoded.stat.size, undefined);
+  assert.match(new TextDecoder().decode((await drain(encoded)).subarray(0, 20)), /^id,/);
 });
