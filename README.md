@@ -30,7 +30,8 @@ Later: `examples/s3-kafka`.
 
 ## Use
 
-Needs Node >= 24 — `import.meta.main`, `node:sqlite`, and type stripping without a flag.
+Needs Node >= 26, the version in `.nvmrc` — `import.meta.main`, `node:sqlite`, `using`, and type
+stripping without a flag.
 
 ```sh
 pnpm install
