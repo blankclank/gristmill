@@ -66,6 +66,14 @@ type Common<Raw> = {
    * roadmap's feature 3 for the measurements.
    */
   decompress?: Decompress;
+  /**
+   * Stop the run: the read is cancelled, closing the socket, and `run` rejects
+   * with `signal.reason`.
+   *
+   * Between batches, never mid-flush — a batch's sink either ran or did not, so
+   * the last `ctx.rowsRead` is a `startRow`. Cancelling is not losing your place.
+   */
+  signal?: AbortSignal;
   logger?: Logger;
   /** Return the report without logging it. */
   quiet?: boolean;
@@ -119,7 +127,7 @@ export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 // sink's parameter a contextual type, so every caller would have to annotate it.
 export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
   const {
-    source, ref, parse, normalize, schema, decompress,
+    source, ref, parse, normalize, schema, decompress, signal,
     batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500, startRow = 0,
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
@@ -130,6 +138,9 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
   const metrics = createMetrics({ logger: log });
   const ctx: Ctx = { count: (name, n) => metrics.count(name, n), log, rowsRead: startRow };
   const issues = emptyIssues();
+
+  // A signal already aborted opens nothing: no socket, no report.
+  signal?.throwIfAborted();
 
   // One round trip: the response headers describe the object we are already
   // reading. A `stat()` first would cost an extra HEAD to learn the same thing,
@@ -273,18 +284,30 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
     openReadWindow();
   };
 
-  // After the counter, so `bytes` stays wire bytes. Unconditional: with no
-  // format named this peeks two bytes for gzip's magic and passes anything else
-  // straight through, which costs one read and removes an option nobody could
-  // set correctly without already knowing what the provider shipped today.
-  const input = await decompressed(counted, decompress);
+  // Cancel, not a flag: polling never gets a turn while a read is outstanding,
+  // and cancelling resolves it. On the body, because the peek below reads before
+  // the loop exists.
+  const onAbort = () => void source_.cancel(signal?.reason).catch(() => {});
+  signal?.addEventListener("abort", onAbort, { once: true });
+  // A listener added after the abort never fires, and `open` is long enough to
+  // abort inside.
+  if (signal?.aborted) onAbort();
 
   // Reader loop rather than `for await`: an explicit cancel on failure is what
   // closes the socket instead of leaking it.
-  const reader = parse(input, ctx).getReader();
+  let reader: ReadableStreamDefaultReader<Raw> | undefined;
   try {
+    // After the counter, so `bytes` stays wire bytes. Unconditional: with no
+    // format named this peeks two bytes for gzip's magic and passes anything
+    // else straight through, which costs one read and removes an option nobody
+    // could set correctly without already knowing what the provider shipped.
+    const input = await decompressed(counted, decompress);
+    reader = parse(input, ctx).getReader();
     for (;;) {
       const { done, value } = await reader.read();
+      // Before `done`: that is what a cancelled read reports, and it is
+      // indistinguishable from a feed that finished.
+      signal?.throwIfAborted();
       if (done) break;
       if (rowsSeen === 0 && batch.length === 0) metrics.markFirstRow();
       if (toSkip > 0) {
@@ -304,9 +327,16 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       );
     }
   } catch (err) {
-    await reader.cancel().catch(() => {});
-    log.error("ingest failed", { err, rows: metrics.report().rows });
+    await reader?.cancel().catch(() => {});
+    // A run someone stopped is not a broken feed.
+    if (signal?.aborted && err === signal.reason) {
+      log.info("cancelled", { rows: metrics.report().rows });
+    } else {
+      log.error("ingest failed", { err, rows: metrics.report().rows });
+    }
     throw err;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 
   const report: RunReport = { ...metrics.report(), issues, source: stat };

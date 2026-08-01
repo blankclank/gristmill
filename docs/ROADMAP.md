@@ -16,13 +16,14 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 180 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| `run()` pipeline, batching, metrics, issue reporting | done, 185 tests green — gzip unzips itself, and `RunReport` carries the source stat |
 | CSV + XML parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Resume | done — `run({ startRow })`, by row; `ctx.rowsRead` is the checkpoint |
+| Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
 | S3, ingress, events, JSONL | not started |
 
 Two corrections worth recording, because both were believed otherwise:

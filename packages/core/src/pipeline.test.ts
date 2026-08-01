@@ -795,3 +795,140 @@ test("a feed too short to hold the magic is passed through", async () => {
   });
   assert.deepEqual(seen, ["x"]);
 });
+
+test("an aborted run rejects with the reason, and its checkpoint still resumes", async () => {
+  const stop = new AbortController();
+  const got: string[] = [];
+  let checkpoint = 0;
+
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(50)),
+      ref,
+      parse: lines,
+      batchSize: 10,
+      quiet: true,
+      signal: stop.signal,
+      sink(batch, ctx) {
+        got.push(...batch);
+        checkpoint = ctx.rowsRead;
+        if (got.length >= 20) stop.abort();
+      },
+    }),
+    (err: unknown) => err === stop.signal.reason,
+  );
+  // The running batch finished; none started after it. That is what makes the
+  // checkpoint a `startRow` rather than an estimate.
+  assert.equal(got.length, 20);
+  assert.equal(checkpoint, 20);
+
+  const report = await run({
+    source: memorySource(rowsText(50)),
+    ref,
+    parse: lines,
+    batchSize: 10,
+    startRow: checkpoint,
+    quiet: true,
+    sink: (b) => void got.push(...b),
+  });
+  assert.deepEqual(got, rowsText(50).split("\n"));
+  assert.equal(report.rows, 30);
+});
+
+test("a signal already aborted opens nothing", async () => {
+  const inner = memorySource(rowsText(10));
+  let opened = 0;
+  const source: SourceReader = {
+    stat: (r) => inner.stat(r),
+    open: (r, range) => (opened++, inner.open(r, range)),
+  };
+  await assert.rejects(
+    run({ source, ref, parse: lines, quiet: true, signal: AbortSignal.abort(), sink: () => {} }),
+    { name: "AbortError" },
+  );
+  assert.equal(opened, 0);
+});
+
+test("aborting cancels the source stream instead of leaving the socket open", async () => {
+  const bytes = new TextEncoder().encode(rowsText(500));
+  const stat = { size: bytes.byteLength, acceptsRanges: true };
+  let cancelled: unknown = "still open";
+  const stop = new AbortController();
+  const source: SourceReader = {
+    async stat() {
+      return stat;
+    },
+    async open() {
+      let at = 0;
+      return {
+        stat,
+        stream: new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (at >= bytes.byteLength) return c.close();
+            c.enqueue(bytes.subarray(at, (at += 64)));
+          },
+          cancel: (reason) => void (cancelled = reason),
+        }),
+      };
+    },
+  };
+
+  await assert.rejects(
+    run({
+      source,
+      ref,
+      parse: lines,
+      batchSize: 10,
+      quiet: true,
+      signal: stop.signal,
+      sink: () => stop.abort("enough"),
+    }),
+    (err: unknown) => err === "enough",
+  );
+  assert.equal(cancelled, "enough");
+});
+
+test("aborting a stalled feed rejects instead of hanging on the read", async () => {
+  // The stall is before the first byte, so also before the parse loop exists.
+  const stat = { acceptsRanges: false };
+  const source: SourceReader = {
+    async stat() {
+      return stat;
+    },
+    async open() {
+      return { stat, stream: new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }) };
+    },
+  };
+  const stop = new AbortController();
+  void sleep(5).then(() => stop.abort());
+  await assert.rejects(
+    run({ source, ref, parse: lines, quiet: true, signal: stop.signal, sink: () => {} }),
+    { name: "AbortError" },
+  );
+});
+
+test("an abort landing inside open() still interrupts the read", async () => {
+  // `addEventListener` on an already aborted signal never fires, so this abort
+  // is only seen if `run` checks after registering.
+  const stat = { acceptsRanges: false };
+  const source: SourceReader = {
+    async stat() {
+      return stat;
+    },
+    async open() {
+      await sleep(30);
+      return { stat, stream: new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }) };
+    },
+  };
+  const stop = new AbortController();
+  void sleep(5).then(() => stop.abort());
+  // Raced: the failure guarded against is a hang, which would otherwise stall
+  // the suite instead of failing it.
+  await assert.rejects(
+    Promise.race([
+      run({ source, ref, parse: lines, quiet: true, signal: stop.signal, sink: () => {} }),
+      sleep(1000).then(() => assert.fail("the run never settled")),
+    ]),
+    { name: "AbortError" },
+  );
+});
