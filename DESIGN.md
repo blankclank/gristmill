@@ -11,9 +11,10 @@ line and says why it moved.
 
 **Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step.
 Every source and I/O call sits behind a port, and `@gristmill/core` shipped no `node:` import at
-all until one measurement bought the exception: `node:zlib`, in `decompress.ts`, because the web
-`DecompressionStream` costs 4x the memory ceiling on a gzipped feed. Feature 7 in
-[ROADMAP](docs/ROADMAP.md) is the sweep that settled it.
+all until one measurement bought the exception: `node:zlib`, in `decompress.ts`, because on Node 24
+the web `DecompressionStream` cost 4x the memory ceiling on a gzipped feed. Node 26 has since fixed
+that, and the import stayed — *Bounded memory needs a source that can be slowed down* has the sweep
+that bought it and the re-measurement that undid it.
 
 Layout and commands are in [README.md](README.md). This file is why, what was measured, and what
 is next. Where a measurement contradicted a recommendation, both are kept — the reversals are the
@@ -25,7 +26,7 @@ useful part.
 
 1. **Input exceeds RAM.** A 40 GB CSV must process in bounded memory. Memory is a function of
    batch size, not file size. Everything else follows from this, gzipped feeds included — which
-   cost this package its only `node:` import to keep true. See [ROADMAP feature 7](docs/ROADMAP.md).
+   cost this package its only `node:` import to keep true. See *Bounded memory*.
 2. **Constant-ish memory.** RSS over a big run should be a horizontal line. If it isn't,
    something buffers — or allocates faster than it is collected, which looks identical until a
    memory limit tells them apart.
@@ -574,7 +575,32 @@ garbage when a cgroup reaches the limit first.
 through the identical container test: `node:zlib` finished 1.6 GB in 128 MB with external flat at
 21.6 MB, `DecompressionStream` needed 512 MB and climbed to 364. So `decompressed()` is five lines
 over `createGunzip()`, a gzipped feed now rides in the same 96 MB as a plain one, and this package
-has its one `node:` import. [ROADMAP feature 7](docs/ROADMAP.md) has the sweep.
+has its one `node:` import. The sweep, `docker run --rm -m CAP --memory-swap CAP`, smallest limit
+each feed survived:
+
+| feed | plain | gzip, `DecompressionStream` | gzip, `node:zlib` |
+|---|---|---|---|
+| 200 MB | — | ≤128 MB | ≤96 MB |
+| 400 MB | — | 192 MB | ≤96 MB |
+| 800 MB | ≤96 MB | 256 MB — 192 is OOM-killed | ≤96 MB |
+| 1600 MB | ≤96 MB | 512 MB — 384 is OOM-killed | **96 MB** |
+
+The gzip floor doubling with the feed is constraint 1 failing on the format most providers ship —
+memory a function of file size rather than batch size. The middle column is what no longer exists.
+
+**Everything above about `DecompressionStream` was measured on Node 24, and Node 26 fixed it.** Both
+halves, and they were one defect: on v26.5.1 `bench:decompress` reports `pipeThrough` holding the
+source at every chunk size — 16/978 against the shipping driver's 17/978, where on v24.10.0 it still
+drains 978/978 — and once it stops over-reading, the buffers stop accumulating. Behind a consumer
+held to 20 MB/s, a 1.5M-row feed inflating to 406 MB peaks at 74.0 MB external through `node:zlib`
+and 73.9 through `DecompressionStream`; the same run on v24.10.0 is 76.5 against 134.9. The web
+wrapper's writable now signals backpressure and its output is now accounted to V8, so the
+measurement that bought this package its only `node:` import no longer reproduces on the runtime
+`engines` requires. **Nothing here changed in response.** `decompressed()` is five lines over
+`createGunzip()`, it is correct on both versions, and the argument for switching back is a portability
+this project does not spend. Recorded because a claim that stopped being true is worth more than a
+table quietly kept — and because the next person to price this should re-measure rather than trust
+the sweep above.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
 `@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
@@ -759,6 +785,30 @@ redelivery rate plus DLQ depth, if the caller wrapping this has a queue.
 
 ---
 
+## Deliberately not doing
+
+The cut ports — `JobIngress`, `EventPublisher`, a `WorkerPool`, a queue consumer — are argued in
+*Where the library stops* and *One port, four callbacks*. These five are the rest, each removed from
+the plan rather than deferred:
+
+- **An S3 `SourceReader`.** `GetObject` without a `Range` is the whole of what `run()` asks for, so
+  the adapter's value was always the range parameter — and ranges are still a port with no caller.
+  The real work is the SDK's stream type, retry config and credential chain, which is a lot of
+  budget for a wrapper around one call. **A presigned URL is HTTP, and `httpSource` reads one
+  today.** Build it when something needs what a presigned URL cannot give — an IAM credential
+  chain, or a range — and expect the SDK to be the job.
+- **Zip sources.** One provider ships them. Zip's central directory is at the *end*, so streaming it
+  is a real project, not a `pipeThrough`. Unzip in the fetcher, or accept a temp file.
+- **FTP.** One provider. A sync job that lands the file in object storage is less code than an FTP
+  `SourceReader`, and keeps the source list at the two that exist.
+- **Lenient XML.** Malformed input fails the run, on purpose. Resuming past it — logging N issues
+  and keeping the rest of the catalogue — is a policy change on live feeds, and should be an
+  explicit option someone asks for, not a default.
+- **Delimiter auto-detect.** Pin `delimiter` per feed. Detection guesses wrong on one file and
+  silently reshapes a catalogue.
+
+---
+
 ## Next
 
 In rough dependency order. Each is a phase, not a sprint.
@@ -771,11 +821,12 @@ In rough dependency order. Each is a phase, not a sprint.
 3. ~~**The gzip path's footprint**~~ — done, and it was `node:zlib` rather than the rewrite it was
    written up as. What driving the inflater by hand did *not* fix: linear in feed length at ~0.22 MB
    per MB, OOM-killing a container the same feed uncompressed finished in 96 MB. Pricing the two
-   inflaters against each other cost twenty minutes and turned it into five lines. Worth reporting
-   upstream: inflate output through the web streams wrapper is never accounted to V8 as external
-   pressure, and `node:zlib`'s is.
-4. ~~**JSONL parser**~~ — built, and still with no feed that sends one; ROADMAP feature 5 says why
-   it was built anyway.
+   inflaters against each other cost twenty minutes and turned it into five lines. It was worth
+   reporting upstream and no longer is: Node 26 fixed the web wrapper, on both backpressure and
+   external accounting, and "Bounded memory" has the re-measurement.
+4. ~~**JSONL parser**~~ — built, and still with no feed that sends one. Built anyway, deliberately:
+   a parser is not a port, so there is no second implementation to guess at, and being wrong costs
+   30 lines.
 5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
    `examples/queue`. The sqlite example never showed it; see "Bounded memory" above.
 6. ~~**`JobIngress`, a Kafka adapter, an SSE frontend**~~ — cut, not deferred. They describe the

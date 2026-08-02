@@ -174,8 +174,8 @@ if (childFormat && childUrl) {
       "\nFlat across the sweep, not the absolute number, is the result. Both columns are, and the\n" +
         "gzip one only became flat with `node:zlib`: through DecompressionStream its external rose\n" +
         "to 200 MB at 800 MB of feed and OOM-killed a container a plain feed finished in 96. This\n" +
-        "bench cannot show that half — nothing here imposes a limit — so ROADMAP feature 7 keeps\n" +
-        "the docker sweep. No test in the suite covers any of it either: one that reads as fast as\n" +
+        "bench cannot show that half — nothing here imposes a limit — so DESIGN.md keeps the\n" +
+        "docker sweep. No test in the suite covers any of it either: one that reads as fast as\n" +
         "it can never builds a read-ahead queue in the first place.",
     );
   }

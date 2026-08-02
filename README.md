@@ -7,7 +7,8 @@ a sink that awaits holds the feed back rather than buffering ahead of it.
 
 That holds for a gzipped feed too, and it took `node:zlib` to make it: 1.6 GB compressed runs in a
 96 MB container, the same limit the feed uncompressed needs. Through `DecompressionStream` it wanted
-512 MB. [ROADMAP feature 7](docs/ROADMAP.md) has the sweep.
+512 MB — on Node 24, which is where that was measured and where it is still true. Node 26 fixed the
+web wrapper and the import stayed. [DESIGN.md](DESIGN.md) has both measurements.
 
 Node 26, pnpm, and no build step: Node strips the types, so every package's `exports` points
 straight at `src/`. Every source and I/O call sits behind a port, and `@gristmill/core` reaches for

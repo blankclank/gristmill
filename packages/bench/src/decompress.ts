@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Which driver lets a gzipped source backpressure. ROADMAP feature 7 has the results.
+// Which driver lets a gzipped source backpressure. DESIGN.md "Bounded memory" has the results.
 //
 //   pnpm bench:decompress [rows] [chunkBytes]
 //
