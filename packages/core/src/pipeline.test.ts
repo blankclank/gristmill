@@ -236,7 +236,8 @@ test("the report carries the stat open() returned", async () => {
 
 type Parsed = { n: number };
 
-const evenNumbers: StandardSchemaV1<unknown, Parsed> = {
+/** Declares its input, so `Draft` has keys to hold `normalize` to. */
+const evenNumbers: StandardSchemaV1<Parsed, Parsed> = {
   "~standard": {
     version: 1,
     vendor: "test",
@@ -275,6 +276,46 @@ test("schema splits the batch and types what the sink receives", async () => {
   assert.equal(report.rows, 100); // rows read, not rows kept
   assert.notEqual(report.phases.normalize, undefined);
   assert.notEqual(report.phases.validate, undefined);
+});
+
+// Never called — `tsc` is the assertion.
+const _keyCheck = () =>
+  run({
+    source: memorySource(""),
+    ref,
+    parse: lines,
+    // @ts-expect-error 'm' is not a key of the schema's input
+    normalize: (row: string) => ({ m: Number(row) }),
+    schema: evenNumbers,
+    logger: noopLogger,
+    sink: () => {},
+  });
+
+// A schema declaring no input checks nothing, a dropped row included.
+const _inertCheck = () =>
+  run({
+    source: memorySource(""),
+    ref,
+    parse: lines,
+    normalize: (row: string) => (row ? { n: Number(row) } : undefined),
+    schema: { "~standard": new MaxProps(4) },
+    logger: noopLogger,
+    sink: () => {},
+  });
+
+test("normalize is held to the schema's keys, and its values are left to the schema", async () => {
+  const report = await run({
+    source: memorySource(rowsText(10)),
+    ref,
+    parse: lines,
+    normalize: (row: string) => ({ n: row === "row-4" ? undefined : Number(row.slice(4)) }),
+    schema: evenNumbers,
+    logger: noopLogger,
+    sink: () => {},
+  });
+
+  assert.equal(report.issues.rows, 6); // the five odd rows, plus the one that would not parse
+  assert.deepEqual(report.issues.byPath, { n: 6 });
 });
 
 test("the issue sample is bounded but the counts are complete", async () => {

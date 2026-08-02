@@ -1,5 +1,8 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 
+/** The schema's field names, values left to it. A schema declaring no input checks nothing. */
+export type Draft<In> = unknown extends In ? unknown : { [K in keyof In]: unknown };
+
 export type IssueSummary = {
   /** Rows that failed. One row can raise several issues. */
   rows: number;

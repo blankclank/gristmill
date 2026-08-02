@@ -120,7 +120,7 @@ takes is a function:
 |---|---|---|
 | `source` | `SourceReader` | **the one real port** — two methods, two live adapters, and a third would fit |
 | `parse` | `(bytes, ctx) => ReadableStream<Raw>` | four parsers, one signature, no shared state to name |
-| `normalize` | `(raw) => unknown` | one function per feed shape |
+| `normalize` | `(raw) => Draft<In>` | one function per feed shape |
 | `sink` | `(batch, ctx) => void \| Promise<void>` | one function per destination |
 | `logger` | `Logger` | an interface, but the caller's, and `noopLogger` is the whole of the default |
 
@@ -625,7 +625,9 @@ The non-throughput reasons matter more:
 - **Two timed phases.** "Coercion is slow" and "validation is slow" have different fixes, and
   merging them yields one number that cannot tell you which.
 - **One rejection authority.** `normalize` is total and lossy — unparseable becomes `undefined` —
-  and the schema is the only thing that turns that into a rejected row with a path.
+  and the schema is the only thing that turns that into a rejected row with a path. Its *keys*
+  are still the schema's: `Draft<In>` is the schema's input with every value widened to
+  `unknown`, so a misspelt field fails to compile instead of rejecting every row at runtime.
 
 Skip `normalize` entirely when the parser's row already has the right types; an absent one costs
 nothing.

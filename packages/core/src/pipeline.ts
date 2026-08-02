@@ -3,7 +3,7 @@ import { decompressed, type Decompress } from "./decompress.ts";
 import { createLogger, type Logger } from "./logger.ts";
 import { createMetrics, logReport, type Report } from "./metrics.ts";
 import { TruncatedRead, type SourceReader, type SourceRef, type SourceStat } from "./ports.ts";
-import { emptyIssues, validateBatch, type IssueSummary } from "./validate.ts";
+import { emptyIssues, validateBatch, type Draft, type IssueSummary } from "./validate.ts";
 
 export type Ctx = {
   count: (name: string, n?: number) => void;
@@ -27,9 +27,9 @@ type Common<Raw> = {
   logger?: Logger;
 };
 
-export type ValidatedOptions<Raw, Out> = Common<Raw> & {
-  normalize?: (raw: Raw) => unknown;
-  schema: StandardSchemaV1<unknown, Out>;
+export type ValidatedOptions<Raw, Out, In = unknown> = Common<Raw> & {
+  normalize?: (raw: Raw) => Draft<NoInfer<In>>;
+  schema: StandardSchemaV1<In, Out>;
   sink: (batch: Out[], ctx: Ctx) => void | Promise<void>;
   /** Default 500. Counts are always complete. */
   sampleIssues?: number;
@@ -42,7 +42,9 @@ export type RawOptions<Raw> = Common<Raw> & {
   sink: (batch: Raw[], ctx: Ctx) => void | Promise<void>;
 };
 
-export type PipelineOptions<Raw, Out> = ValidatedOptions<Raw, Out> | RawOptions<Raw>;
+export type PipelineOptions<Raw, Out, In = unknown> =
+  | ValidatedOptions<Raw, Out, In>
+  | RawOptions<Raw>;
 
 /**
  * source -> parse -> batch -> sink.
@@ -50,12 +52,12 @@ export type PipelineOptions<Raw, Out> = ValidatedOptions<Raw, Out> | RawOptions<
  * ponytail: batches on row count only; add the "N rows or M ms" timer when a
  * trickling ingress lands.
  */
-export function run<Raw, Out>(opts: ValidatedOptions<Raw, Out>): Promise<RunReport>;
+export function run<Raw, Out, In = unknown>(opts: ValidatedOptions<Raw, Out, In>): Promise<RunReport>;
 export function run<Raw>(opts: RawOptions<Raw>): Promise<RunReport>;
 
 // Overloads rather than a bare union: a union gives the sink's parameter no
 // contextual type, so every caller would have to annotate it.
-export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<RunReport> {
+export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Promise<RunReport> {
   const {
     source, ref, parse, normalize, schema, decompress, signal,
     batchSize = 1000, chunkBytes = 64 * 1024, sampleIssues = 500,

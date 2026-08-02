@@ -7,5 +7,5 @@ export {
   type PipelineOptions, type ValidatedOptions, type RawOptions,
   type Ctx, type RunReport,
 } from "./pipeline.ts";
-export { type IssueSummary } from "./validate.ts";
+export { type Draft, type IssueSummary } from "./validate.ts";
 export { decompressed, type Decompress } from "./decompress.ts";
