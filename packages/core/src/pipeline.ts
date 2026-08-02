@@ -219,7 +219,7 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
     await source_.cancel(err).catch(() => {});
     // How far it got, since the report it would have returned dies with the throw.
     const reached = metrics.report();
-    const far = { rows: reached.rows, rejected: issues.rows, ...reached.counts };
+    const far = { ...reached.counts, rows: reached.rows, rejected: issues.rows };
     if (signal?.aborted && err === signal.reason) {
       log.info("cancelled", far);
     } else {

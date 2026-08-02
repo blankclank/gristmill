@@ -130,6 +130,8 @@ export function createMetrics(opts: MetricsOptions = {}) {
 
 export function logReport(log: Logger, report: Report, fields?: Fields): void {
   log.info("done", {
+    // Counts first: they are the caller's names, and `count("rows")` must not overwrite the run's.
+    ...report.counts,
     ...fields,
     rows: report.rows,
     mb: +(report.bytes / 1e6).toFixed(1),
@@ -138,7 +140,6 @@ export function logReport(log: Logger, report: Report, fields?: Fields): void {
     mbPerSec: report.mbPerSec,
     ttfrMs: report.timeToFirstRowMs,
     peakRssMb: report.peakRssMb,
-    ...report.counts,
   });
   for (const [name, p] of Object.entries(report.phases)) {
     log.info(`phase ${name}`, { ms: p.ms, pct: `${p.pct}%` });

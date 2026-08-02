@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLogger } from "./logger.ts";
-import { createMetrics } from "./metrics.ts";
+import { createMetrics, logReport } from "./metrics.ts";
 
 /** Fake clock — wall time would make these assertions flaky by definition. */
 const clock = () => {
@@ -84,6 +84,24 @@ test("counts tally by name", () => {
   m.count("rejected", 4);
   m.count("unparseable");
   assert.deepEqual(m.report().counts, { rejected: 5, unparseable: 1 });
+});
+
+test("a caller's count cannot overwrite the run's own numbers", () => {
+  const c = clock();
+  const m = createMetrics({ now: c.now });
+  c.advance(1000);
+  m.observe(5000, 1_000_000);
+  // `rejected` is what `run()` passes as a field, `rows` is the report's own.
+  m.count("rejected", 7);
+  m.count("rows", 3);
+
+  const lines: string[] = [];
+  const log = createLogger({ level: "info", pretty: false, sink: (l) => lines.push(l) });
+  logReport(log, m.report(), { rejected: 42 });
+
+  const done = JSON.parse(lines[0]!);
+  assert.equal(done.rows, 5000);
+  assert.equal(done.rejected, 42);
 });
 
 test("progress is throttled, not one line per batch", () => {
