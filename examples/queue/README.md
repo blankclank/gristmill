@@ -52,8 +52,8 @@ the same shape as DESIGN's size sweep, where plain sources hold a horizontal lin
 
 `publish` times encoding apart from the wait through `ctx.time`, so those land in the run's
 own `report.timings` and the sink line breaks down under itself. The acks are awaited as a
-group, so `wait` sums well past wall clock — divided by the message count it is the mean ack,
-and divided by `publish` it is how many were in flight. 300k rows,
+group, so `wait` sums well past wall clock — divided by the message count it is `meanAckMs`,
+and divided by `publish` it is `inFlight`, both on the example's own `ack` line. 300k rows,
 `BATCH=1000`, median of three under the container limits above:
 
 | | ms | rows/sec | sink share | peak RSS | delivered |
@@ -68,12 +68,13 @@ whole difference, and 4x is what it costs.
 
 **What `ACK=0` actually buys, and what it costs.** `nc.flush()` is backpressure against the
 *connection*: it resolves once the server has read everything published before it. The
-stream sits behind that, on an ingest queue that drops on overflow. Three runs at 800k:
+stream sits behind that, on an ingest queue that drops on overflow. Three runs at 800k, the
+example's `stream` line against the broker's own log:
 
 ```
-698,409 in the stream        [WRN] Dropping messages due to excessive stream
-799,208 in the stream              ingest rate on '$G' > 'PRODUCTS': IPQ len
-719,006 in the stream              limit reached
+"stored": 698409        [WRN] Dropping messages due to excessive stream
+"stored": 799208              ingest rate on '$G' > 'PRODUCTS': IPQ len
+"stored": 719006              limit reached
 ```
 
 Not memory pressure — the broker sat at 38 MB of its 512 MB and was never OOM-killed. The
@@ -87,7 +88,7 @@ moment later — which is why `count()` settles rather than reading once.
 
 The acked path is not limited by in-flight depth, or by the disk:
 
-| BATCH | sink ms | mean ack | in flight |
+| BATCH | sink ms | `meanAckMs` | `inFlight` |
 |---|---|---|---|
 | 100 | 12037 | 2.98 ms | ~77 |
 | 1000 | 6903 | 13.39 ms | ~616 |

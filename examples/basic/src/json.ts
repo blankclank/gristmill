@@ -7,7 +7,7 @@
 // Diff this against xml.ts: only the parser differs, plus `path` naming the key
 // the rows live under. Both feeds arrive nested, so the normalize is shared.
 
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { jsonRows } from "@gristmill/parsers";
 import { startFixture } from "@gristmill/fixtures/spawn";
@@ -18,6 +18,7 @@ const ROWS = 1_000_000;
 const BATCH_SIZE = 1000;
 
 using fixture = await startFixture();
+const log = createLogger();
 
 let kept = 0;
 
@@ -25,6 +26,7 @@ const report = await run({
   source: httpSource(),
   ref: { uri: jsonFeed(fixture.origin, ROWS) },
   batchSize: BATCH_SIZE,
+  logger: log,
 
   parse: (bytes, { count }) => jsonRows(bytes, { path: "items", onSkip: () => count("unparseable") }),
   normalize: nestedProduct,
@@ -35,4 +37,4 @@ const report = await run({
   },
 });
 
-summarize(report, kept);
+summarize(log, report, kept);

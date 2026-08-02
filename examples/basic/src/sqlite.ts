@@ -7,7 +7,7 @@
 // Pass 2 writes nothing: the row hash matches, so the upsert's WHERE clause rejects it.
 
 import { rmSync } from "node:fs";
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { startFixture } from "@gristmill/fixtures/spawn";
@@ -26,14 +26,16 @@ for (const suffix of ["", "-wal", "-shm"]) rmSync(DB + suffix, { force: true });
 using fixture = await startFixture();
 const feed = csvFeed(fixture.origin, ROWS);
 using store = openStore(DB);
+const log = createLogger();
 
 async function pass(label: string) {
   let changed = 0;
 
-  const report = await run({
+  await run({
     source: httpSource(),
     ref: { uri: feed },
     batchSize: BATCH_SIZE,
+    logger: log,
 
     parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
     normalize: csvProduct,
@@ -45,19 +47,15 @@ async function pass(label: string) {
     },
   });
 
-  console.log(
-    `${label}: ${report.rows.toLocaleString()} rows read,` +
-      ` ${report.issues.rows} rejected, ${changed.toLocaleString()} written,` +
-      ` ${store.count().toLocaleString()} in table`,
-  );
+  log.info("pass", { label, written: changed, inTable: store.count() });
   return changed;
 }
 
 await pass("pass 1");
 const rewritten = await pass("pass 2");
 
-console.log(
-  rewritten === 0
-    ? "\nre-import wrote nothing — the feed was unchanged, so the store was too"
-    : `\n${rewritten} rows rewritten on an unchanged feed — the hash is not stable`,
-);
+if (rewritten === 0) {
+  log.info("re-import wrote nothing — the feed was unchanged, so the store was too");
+} else {
+  log.error("rows rewritten on an unchanged feed — the hash is not stable", { rewritten });
+}

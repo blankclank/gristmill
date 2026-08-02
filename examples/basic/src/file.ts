@@ -7,7 +7,7 @@
 // Diff this against csv.ts: one import and one line.
 
 import { unlinkSync } from "node:fs";
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { fileSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { csvProduct, productSchema, summarize } from "./lib/product.ts";
@@ -18,6 +18,7 @@ const BATCH_SIZE = 1000;
 
 // 53 MB at the default, a gigabyte if you raise it — hence the unlink below.
 const path = await csvFile(scratch("gristmill-example-feed.csv"), ROWS);
+const log = createLogger();
 
 let kept = 0;
 
@@ -25,6 +26,7 @@ const report = await run({
   source: fileSource(),
   ref: { uri: path },
   batchSize: BATCH_SIZE,
+  logger: log,
 
   parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
   normalize: csvProduct,
@@ -36,4 +38,4 @@ const report = await run({
 });
 
 unlinkSync(path);
-summarize(report, kept);
+summarize(log, report, kept);

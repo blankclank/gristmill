@@ -140,6 +140,12 @@ transaction per batch](examples/basic/src/lib/store.ts) and [JetStream, one ack 
 row](examples/queue/src/lib/publisher.ts). A queue, an HTTP API, another file — same seam, no new
 interface, and no opinion from this package about which client you use to reach it.
 
+**The logger is the one seam a caller replaces wholesale, so library code never writes to
+`console`** — every line this package emits goes through the injected `Logger`, and the only
+`console` in it is the default sink inside [`createLogger`](packages/core/src/logger.ts). Bare
+`console` belongs to standalone scripts: the benches, which print tables rather than log records,
+and the fixture server's banner.
+
 Three interfaces were specified here and later cut, all for the same reason — no caller:
 
 - `JobIngress` and `Lease` — the consumer's service, not the library's. See *Where the library

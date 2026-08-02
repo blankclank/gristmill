@@ -1,7 +1,7 @@
 // One Product per store, one normalize per feed shape.
 
 import { z } from "zod";
-import type { RunReport } from "@gristmill/core";
+import type { Logger, RunReport } from "@gristmill/core";
 import { coerceDate, coerceInt, coerceMoney, coerceStock } from "@gristmill/coerce";
 import type { Row } from "@gristmill/parsers";
 
@@ -52,12 +52,7 @@ export const nestedProduct = (row: Record<string, unknown>) => {
   };
 };
 
-export function summarize(report: RunReport, kept: number): void {
-  console.log(
-    `\n${report.rows.toLocaleString()} rows read, ${kept.toLocaleString()} kept,` +
-      ` ${report.issues.rows} rejected`,
-  );
-  console.log("why rejected:", report.issues.byPath);
-  console.log("first rejects:", report.issues.sample.slice(0, 2));
-  if (Object.keys(report.counts).length) console.log("counted:", report.counts);
+/** What `run()`'s own lines don't already say. */
+export function summarize(log: Logger, report: RunReport, kept: number): void {
+  log.info("kept", { kept, sample: report.issues.sample.slice(0, 2) });
 }

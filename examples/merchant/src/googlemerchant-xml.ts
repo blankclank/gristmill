@@ -14,7 +14,7 @@
 //
 // Edit the constants; no CLI on purpose.
 
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { startFixture } from "@gristmill/fixtures/spawn";
 import { xmlRows } from "@gristmill/parsers";
 import { httpSource } from "@gristmill/sources";
@@ -72,11 +72,13 @@ const feed =
   `&fields=${FIELDS}`;
 
 let first: Product | undefined;
+const log = createLogger();
 
 const report = await run({
   source: httpSource(),
   ref: { uri: feed },
   batchSize: BATCH_SIZE,
+  logger: log,
 
   // `stripPrefix: false`: only `title` and `link` have an unprefixed alternate, so stripping
   // puts `g:price` and `g:brand` out of reach entirely.
@@ -96,26 +98,17 @@ const drainAt = performance.now();
 const acked = broker ? await broker.drain() : (report.counts["handed over"] ?? 0);
 const drainMs = performance.now() - drainAt;
 
-console.log("\nfirst product:", first);
-console.log(
-  `\n${report.rows.toLocaleString()} rows read, ${acked.toLocaleString()} ` +
-    `${broker ? "acked" : "kept"}, ${report.issues.rows} rejected`,
-);
-console.log("why rejected:", report.issues.byPath);
-console.log("first rejects:", report.issues.sample.slice(0, 3));
-console.log("counted:", report.counts);
+log.info("first product", { product: first });
+log.info("acked", { acked, broker: Boolean(broker) });
+log.info("first rejects", { sample: report.issues.sample.slice(0, 3) });
 
 if (broker) {
-  const t = report.timings;
-  console.log(
-    `\npublish: encode ${t.encode} ms, sink blocked ${t.blocked} ms` +
-      ` on ${OUTSTANDING.toLocaleString()} outstanding, drain ${drainMs.toFixed(0)} ms`,
-  );
+  log.info("drain", { ms: Math.round(drainMs), outstanding: OUTSTANDING });
   const handed = report.counts["handed over"] ?? 0;
-  if (acked !== handed) console.log(`${handed - acked} handed over but never acked`);
+  if (acked !== handed) log.warn("handed over but never acked", { missing: handed - acked });
 
   const back = await broker.sample();
-  if (back) console.dir({ "one message read back": back }, { depth: 5 });
+  if (back) log.info("one message read back", { message: back });
 } else {
-  console.log(`\nnothing published: ${report.rowsPerSec.toLocaleString()} rows/sec is the rest`);
+  log.info("nothing published — this is the rest", { rowsPerSec: report.rowsPerSec });
 }

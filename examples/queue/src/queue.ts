@@ -14,7 +14,7 @@
 // ACK=0 drops the per-message ack for one flush per batch: 4x the throughput, and at 800k
 // rows about a tenth of the feed silently missing. The README has the numbers.
 
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { csvRows } from "@gristmill/parsers";
 import { httpSource } from "@gristmill/sources";
 import { startFixture } from "@gristmill/fixtures/spawn";
@@ -30,55 +30,55 @@ const PUBLISH = process.env.PUBLISH !== "0";
 const ACK = process.env.ACK !== "0";
 
 using fixture = await startFixture();
-await using queue = await openPublisher({
-  servers: SERVERS,
-  stream: "PRODUCTS",
-  subject: "products.import",
-  ack: ACK,
-});
+await using queue = PUBLISH
+  ? await openPublisher({
+      servers: SERVERS,
+      stream: "PRODUCTS",
+      subject: "products.import",
+      ack: ACK,
+    })
+  : null;
+
+const log = createLogger();
 
 const report = await run({
   source: httpSource(),
   ref: { uri: csvFeed(fixture.origin, ROWS) },
   batchSize: BATCH,
+  logger: log,
 
   parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
   normalize: csvProduct,
   schema: productSchema,
 
   async sink(batch, ctx) {
-    if (PUBLISH) await queue.publish(batch, ctx);
+    if (queue) await queue.publish(batch, ctx);
     else ctx.count("published", batch.length);
   },
 });
 
-const stored = PUBLISH ? await queue.count() : 0;
+const stored = queue ? await queue.count() : 0;
 const published = report.counts.published ?? 0;
 const t = report.timings;
 
-console.log(
-  `\n${report.rows.toLocaleString()} rows read, ${report.issues.rows} rejected,` +
-    ` ${published.toLocaleString()} published, ${stored.toLocaleString()} in the stream`,
-);
-console.log(`peak RSS ${report.peakRssMb} MB over ${(report.bytes / 1e6).toFixed(1)} MB of feed`);
-for (const [name, p] of Object.entries(report.phases)) {
-  console.log(`  ${name.padEnd(9)} ${String(p.ms).padStart(6)} ms  ${p.pct}%`);
-  // On the timing, not on `published`: PUBLISH=0 counts rows through a sink that times nothing.
-  if (name === "sink" && t.publish !== undefined) {
-    console.log(
-      `    encode  ${String(t.encode).padStart(4)} ms   publish ${t.publish} ms   ` +
-        (ACK
-          ? `mean ack ${(t.wait! / published).toFixed(2)} ms` +
-            `   ~${Math.round(t.wait! / t.publish)} in flight`
-          : `flush ${t.wait} ms`),
-    );
-  }
+log.info("stream", { published, stored });
+
+// On the timing, not on `published`: PUBLISH=0 counts rows through a sink that times nothing.
+if (t.publish !== undefined) {
+  log.info(
+    "ack",
+    ACK
+      ? { meanAckMs: +(t.wait! / published).toFixed(2), inFlight: Math.round(t.wait! / t.publish) }
+      : { flushMs: t.wait },
+  );
 }
 
-console.log(
-  !PUBLISH
-    ? `\nnothing published: ${report.rowsPerSec.toLocaleString()} rows/sec is the rest of the pipeline`
-    : stored === published
-      ? "\nevery published row is in the stream, and the feed never outran the broker"
-      : `\n${published - stored} published rows are missing from the stream`,
-);
+if (!PUBLISH) {
+  log.info("nothing published — this is the rest of the pipeline", {
+    rowsPerSec: report.rowsPerSec,
+  });
+} else if (stored === published) {
+  log.info("every published row is in the stream, and the feed never outran the broker");
+} else {
+  log.error("published rows are missing from the stream", { missing: published - stored });
+}

@@ -7,7 +7,7 @@
 //
 // Edit the constants; no CLI on purpose.
 
-import { run } from "@gristmill/core";
+import { createLogger, run } from "@gristmill/core";
 import { httpSource } from "@gristmill/sources";
 import { csvRows } from "@gristmill/parsers";
 import { startFixture } from "@gristmill/fixtures/spawn";
@@ -20,12 +20,15 @@ const BATCH_SIZE = 1000;
 // `using`, not `const`: the fixture child dies with this scope, throw or not.
 using fixture = await startFixture();
 
+const log = createLogger();
+
 let kept = 0;
 
 const report = await run({
   source: httpSource(),
   ref: { uri: csvFeed(fixture.origin, ROWS) },
   batchSize: BATCH_SIZE,
+  logger: log,
 
   parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
   normalize: csvProduct,
@@ -36,4 +39,4 @@ const report = await run({
   },
 });
 
-summarize(report, kept);
+summarize(log, report, kept);

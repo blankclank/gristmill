@@ -150,13 +150,13 @@ two maps this example fills itself.
 
 **`counts`, which is where the source element went.** A rejection says `priceAmount` was
 missing. Only a counter in `normalize` can say the feed *sent* a `g:price` and this could not
-read it, and only a counter can see a read that lost something and validated anyway. Over the
-200,000-row fixture:
+read it, and only a counter can see a read that lost something and validated anyway. They ride
+out on `run()`'s own `done` line — over the 200,000-row fixture:
 
 ```
-counted: { 'g:price unreadable': 1681,        'g:sale_price unreadable': 1720,
-           'g:availability unrecognised': 1588, 'g:gender dropped': 1488,
-           'handed over': 198007 }
+"g:price unreadable": 1681,          "g:sale_price unreadable": 1720,
+"g:availability unrecognised": 1588, "g:gender dropped": 1488,
+"handed over": 198007
 ```
 
 The first is a subset of the 1993 rejections — 1681 of them sent a price that would not parse,
