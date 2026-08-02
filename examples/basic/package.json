@@ -8,7 +8,8 @@
     "start:xml": "node src/xml.ts",
     "start:gzip": "node src/gzip.ts",
     "start:file": "node src/file.ts",
-    "start:sqlite": "node src/sqlite.ts"
+    "start:sqlite": "node src/sqlite.ts",
+    "start:unchanged": "node src/unchanged.ts"
   },
   "dependencies": {
     "@gristmill/sources": "workspace:*",

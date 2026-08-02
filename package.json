@@ -17,6 +17,7 @@
     "example:gzip": "node examples/basic/src/gzip.ts",
     "example:file": "node examples/basic/src/file.ts",
     "example:sqlite": "node examples/basic/src/sqlite.ts",
+    "example:unchanged": "node examples/basic/src/unchanged.ts",
     "example:queue": "node examples/queue/src/queue.ts",
     "example:merchant": "node examples/merchant/src/googlemerchant-xml.ts",
     "queue:up": "docker compose -f examples/queue/compose.yml up -d --wait",

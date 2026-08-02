@@ -53,6 +53,7 @@ pnpm example:json         # the same again, from a wrapped JSON array — `path`
 pnpm example:gzip         # the same feed as a .csv.gz — one option differs
 pnpm example:file         # the same feed off local disk — one import differs
 pnpm example:sqlite       # the same feed into SQLite, imported twice — the second writes nothing
+pnpm example:unchanged    # poll before importing — an unchanged etag skips the read entirely
 pnpm queue:up             # a NATS JetStream broker in docker compose, waited on until healthy
 pnpm example:queue        # the same feed into the queue — an async sink, so the broker sets the pace
 pnpm queue:down

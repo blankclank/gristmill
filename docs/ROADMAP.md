@@ -18,10 +18,10 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 257 tests green — gzip unzips itself, `RunReport` carries the source stat, and a failed run logs how far it got |
+| `run()` pipeline, batching, metrics, issue reporting | done, 259 tests green — gzip unzips itself, `RunReport` carries the source stat, and a failed run logs how far it got |
 | CSV + XML + JSON + JSONL parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
-| `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
+| `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat, and `example:unchanged` diffs it against the last one to skip a feed that has not moved |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
@@ -123,23 +123,37 @@ object for exactly that: `Range` and `range` are the same header, and only one o
 would have been overridden by an object merge. That is the whole of "cannot read a feed behind a header",
 in five lines.
 
-**Deferred, and why** — each is shaped for a caller that does not exist:
+**Deferred, and why** — each is shaped for a caller that does not exist. One since has, and it
+wanted none of the three; the paragraph under the list is what it settled:
 
 - **HEAD → ranged-GET on 405.** `open()` returns its own stat, so an import never issues a HEAD.
-  Only `stat()` does, and its caller is the unbuilt cron poller.
+  Only `stat()` does.
 - **Map 304 to "no work".** Unreachable: nothing sends `if-none-match`. `SourceRef` carries only
-  `etag`, which becomes `if-match`. The poller that would want the other header is the caller's,
+  `etag`, which becomes `if-match`. The header belongs to a caller's poller, not to `run()`,
   which is why this stays deferred rather than becoming a feature with a number.
 - **429/503 as a retryable error.** *Nothing retries.* A `RetryableError` with no retry loop is
   `RangeUnsupported` again under a new name.
 
-Build all three together with the poller, against a fixture that can 405 a HEAD and 429 a GET.
-`http.ts` carries `ponytail:` comments naming all three.
+[`example:unchanged`](../examples/basic/src/unchanged.ts) is a poller, in 48 lines of code, and
+`stat()`'s first caller. What it wanted is worth recording, because it is not what the list above
+expected: a HEAD, an etag compared against the one `RunReport` handed back, and an import that
+never starts. 304 would have saved it that HEAD and nothing else. A 405 origin would break it, and
+the ranged-GET probe is still the fix. Both stay deferred — now priced by a caller rather than
+guessed at.
+
+Build all three together with the poller that *does* need them — a scheduled one, over many feeds,
+against a fixture that can 405 a HEAD and 429 a GET. `http.ts` carries `ponytail:` comments naming
+all three.
 
 ### 4b. `RunReport` carries the source stat — **done**
 
 `run()` learned the etag and size from `open()`, logged them, and dropped them. A caller cannot
 skip an unchanged feed without them. `RunReport` now ends with `source: SourceStat`. Two lines.
+
+[`example:unchanged`](../examples/basic/src/unchanged.ts) is the caller that spends them, and the
+proof the two lines were worth adding: three polls of the same feed, the middle one skipped before
+a byte of body crosses the wire. It pins `report.source.etag` rather than the stat's, so a feed
+that changes between the HEAD and the GET records the version actually imported.
 
 ### 5. JSON and JSONL parsers — **done**
 
