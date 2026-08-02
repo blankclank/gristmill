@@ -1,0 +1,25 @@
+# Google's own Pub/Sub emulator: the only way to run this path with no project, no service
+# account and no network. ~1 GB against the queue example's 41 MB NATS, because Google ships
+# it inside the full CLI. No volume — the publisher recreates the topic per run.
+services:
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command:
+      - gcloud
+      - beta
+      - emulators
+      - pubsub
+      - start
+      - --project=gristmill-example
+      - --host-port=0.0.0.0:8085
+    # A JVM holding every unacked message: sized for the 198k a default run publishes.
+    cpus: 2.0
+    mem_limit: 1g
+    ports:
+      - "8085:8085"
+    healthcheck:
+      # Any path answers "Ok" once listening; there is no dedicated health endpoint.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8085/"]
+      interval: 1s
+      timeout: 2s
+      retries: 60

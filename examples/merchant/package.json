@@ -1,0 +1,21 @@
+{
+  "name": "@gristmill/example-merchant",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "up": "docker compose up -d --wait",
+    "down": "docker compose down",
+    "start": "node src/googlemerchant-xml.ts"
+  },
+  "dependencies": {
+    "@google-cloud/pubsub": "^5.3.1",
+    "@gristmill/coerce": "workspace:*",
+    "@gristmill/core": "workspace:*",
+    "@gristmill/fixtures": "workspace:*",
+    "@gristmill/parsers": "workspace:*",
+    "@gristmill/sources": "workspace:*",
+    "@standard-schema/spec": "^1.1.0",
+    "zod": "^4.4.3"
+  }
+}

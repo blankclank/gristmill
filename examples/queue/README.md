@@ -135,7 +135,7 @@ orders of magnitude and not as a like-for-like install.
 
 ## Shape
 
-- [docker-compose.yml](docker-compose.yml) — one container, `-js`, capped, no volume
+- [compose.yml](compose.yml) — one container, `-js`, capped, no volume
 - [src/queue.ts](src/queue.ts) — the run
 - [src/lib/publisher.ts](src/lib/publisher.ts) — the sink
 - [src/lib/product.ts](src/lib/product.ts), [src/lib/fixture.ts](src/lib/fixture.ts) — this

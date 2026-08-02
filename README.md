@@ -31,6 +31,8 @@ examples/
                  src/lib/     the parts they share: schema + normalize, the fixture, a SQLite sink
   queue/         the same feed into NATS JetStream, one ack per row — the async sink that
                  proves the pipeline waits for its consumer. Needs docker compose
+  merchant/        a real importer's Google Merchant XML rules, adapted to normalize-then-schema
+                 and published to Cloud Pub/Sub in its own event envelope. Needs docker compose
 ```
 
 Each example carries its own `lib/`. They duplicate a little so that any one of them reads top to
@@ -54,6 +56,9 @@ pnpm example:sqlite       # the same feed into SQLite, imported twice — the se
 pnpm queue:up             # a NATS JetStream broker in docker compose, waited on until healthy
 pnpm example:queue        # the same feed into the queue — an async sink, so the broker sets the pace
 pnpm queue:down
+pnpm merchant:up            # Google's Pub/Sub emulator in docker compose, waited on until healthy
+pnpm example:merchant       # someone else's schema over `ns=g` fixtures, published one event per row
+pnpm merchant:down          # PUBLISH=0 skips the broker, and needs neither of the two above
 pnpm bench:validators     # Standard Schema implementations
 pnpm bench:parsers        # CSV, XML, JSON and JSONL parsers, in 64 KB chunks
 pnpm bench:parsers json   # one format only — both benches take csv, xml, json, jsonl
