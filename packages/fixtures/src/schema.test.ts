@@ -89,6 +89,29 @@ test("country, currency and price agree within a row", () => {
   }
 });
 
+/** A GTIN carries a check digit so that a validator can catch a wrong one. */
+const checkDigitHolds = (value: string) => {
+  const digits = [...value].map(Number);
+  const check = digits.pop()!;
+  const sum = digits.reduce((total, d, i) => total + d * (i % 2 === 0 ? 1 : 3), 0);
+  return (10 - (sum % 10)) % 10 === check;
+};
+
+test("a generated gtin passes its own checksum, and a defective one does not", () => {
+  const schema = parseFields("gtin,ean");
+  for (let i = 0; i < 200; i++) {
+    const r = makeRow(schema, i, 1);
+    assert.equal(r.gtin!.length, 13);
+    assert.ok(checkDigitHolds(r.gtin!), r.gtin);
+    assert.ok(checkDigitHolds(r.ean!), r.ean);
+  }
+  // Whatever the bad tier draws, it must not read as a valid GTIN.
+  for (let i = 0; i < 200; i++) {
+    const bad = makeRow(schema, i, 1, true).gtin!;
+    assert.ok(!/^\d{13}$/.test(bad) || !checkDigitHolds(bad), bad);
+  }
+});
+
 test("row context is stable regardless of schema", () => {
   assert.equal(rowCtx(7, 1).country, rowCtx(7, 1).country);
   assert.equal(makeRow(parseFields("countryCode"), 7, 1).countryCode, rowCtx(7, 1).country);

@@ -44,6 +44,10 @@ const NOUNS = ["Hammer", "Drill", "Wrench", "Kettle", "Tent", "Ladder", "Chair",
 const ADJECTIVES = ["Heavy-Duty", 'Pro "Series"', "Compact, Foldable", "Titanium", "Cordless", "Steel & Oak"];
 const COLORS = ["Black", "Racing Green", "Off-White", "Steel", "Oxblood"];
 const SIZES = ["XS", "S", "M", "L", "XL", "One Size"];
+const MATERIALS = ["Cotton", "Stainless Steel", "Oak", "Recycled PET", "Leather"];
+const PATTERNS = ["Solid", "Striped", "Herringbone", "Camo", "Polka Dot"];
+const SIZE_SYSTEMS = ["EU", "UK", "US", "DE", "JP"];
+const SIZE_TYPES = ["regular", "petite", "maternity", "big", "tall", "plus"];
 const AVAILABILITY = ["in_stock", "out_of_stock", "preorder", "backorder"];
 const AVAILABILITY_WORDS = [
   "In Stock", "out of stock", "AVAILABLE", "sold out", "Pre-Order", "back-order",
@@ -142,16 +146,28 @@ const price = (gen: Gen): KindDef => ({ gen, bad: oneOf(["n/a", "", "free", "-",
 const url = (gen: Gen): KindDef => ({ gen, bad: oneOf(["not a url", "://broken", "http://", "/relative/only", ""]) });
 const date = (gen: Gen): KindDef => ({ gen, bad: oneOf(["not-a-date", "", "0000-00-00", "31/02/2025", "2025-13-45", "soon"]) });
 
+/**
+ * A GS1-13 with the check digit it is supposed to carry. Sequential without one, an importer
+ * that validates the checksum — which is the point of carrying one — rejects nine rows in ten.
+ */
+function gtin13(index: number): string {
+  const body = String(400_000_000_000 + index).slice(0, 12);
+  const sum = [...body].reduce((total, d, i) => total + Number(d) * (i % 2 === 0 ? 1 : 3), 0);
+  return body + ((10 - (sum % 10)) % 10);
+}
+
 export const KINDS = {
   id: text(({ ctx }) => `p-${ctx.index}`),
   sku: text(({ ctx }) => `${ctx.brand.slice(0, 3).toUpperCase()}-${String(ctx.index).padStart(9, "0")}`),
   ean: {
-    gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index),
+    gen: ({ ctx }) => gtin13(ctx.index),
     bad: oneOf(["not-an-ean", "", "4000000000000X", "40000000000"]),
   },
   gtin: {
-    gen: ({ ctx }) => String(4_000_000_000_000 + ctx.index),
-    bad: oneOf(["123", "", "not-a-gtin", "4000000000000X"]),
+    gen: ({ ctx }) => gtin13(ctx.index),
+    // A wrong check digit belongs here, not in `gen`: it is exactly the defect a GTIN
+    // validator exists to catch, and a `gen` that emitted one would fail every clean row.
+    bad: oneOf(["123", "", "not-a-gtin", "4000000000000X", "4000000000001"]),
   },
   mpn: text(({ ctx }) => `MPN${ctx.brand.slice(0, 2).toUpperCase()}${ctx.index}`),
   itemGroupId: text(({ ctx }) => `grp-${Math.floor(ctx.index / 4)}`),
@@ -163,6 +179,10 @@ export const KINDS = {
   category: text(({ rand }) => pick(rand, CATEGORIES)),
   color: text(({ rand }) => pick(rand, COLORS)),
   size: text(({ rand }) => pick(rand, SIZES)),
+  material: text(({ rand }) => pick(rand, MATERIALS)),
+  pattern: text(({ rand }) => pick(rand, PATTERNS)),
+  sizeSystem: text(({ rand }) => pick(rand, SIZE_SYSTEMS)),
+  sizeType: text(({ rand }) => pick(rand, SIZE_TYPES)),
 
   link: url(({ ctx }) => `https://example.test/p/${ctx.index}`),
   imageLink: url(({ ctx }) => `https://cdn.example.test/i/${ctx.index}.jpg`),
