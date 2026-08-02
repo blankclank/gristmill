@@ -2,6 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { PubSub, type Topic } from "@google-cloud/pubsub";
+import type { Ctx } from "@gristmill/core";
 import type { ImportInformation, Product } from "./product.ts";
 
 /** What the importer files this event under. Kafka topic in `topic`, Pub/Sub topic on the wire. */
@@ -9,24 +10,13 @@ const EVENT_TYPE = "ProductProcessedEvent";
 const EVENT_TOPIC = "products_processed";
 export const PUBSUB_TOPIC = "papi.product-api.feed-import-product";
 
-export type PublishStats = {
-  /** Acked with a message id, not merely handed to the client. Counted at the drain. */
-  msgs: number;
-  encodeMs: number;
-  /** What the sink actually waited: time blocked on a full outstanding window. */
-  blockedMs: number;
-  /** The tail — what was still unacked when the last batch was handed over. */
-  drainMs: number;
-};
-
 export type Publisher = AsyncDisposable & {
-  /** One message per product. Returns how many it handed to the client. */
-  publish(batch: Product[]): Promise<number>;
+  /** One message per product. Counts and times itself into the run's own report. */
+  publish(batch: Product[], ctx: Ctx): Promise<void>;
   /** Waits for every outstanding batch. Returns how many the server acked with an id. */
   drain(): Promise<number>;
   /** One published message read back, when `sample` was asked for. */
   sample(): Promise<unknown>;
-  stats(): PublishStats;
 };
 
 export type PublisherOptions = {
@@ -95,7 +85,6 @@ export async function openPublisher(opts: PublisherOptions): Promise<Publisher> 
     });
   }
 
-  const stats: PublishStats = { msgs: 0, encodeMs: 0, blockedMs: 0, drainMs: 0 };
   // What a subscription filters on.
   const attributes = {
     type: EVENT_TYPE,
@@ -134,37 +123,33 @@ export async function openPublisher(opts: PublisherOptions): Promise<Publisher> 
   let sampled: Promise<unknown> | undefined;
 
   return {
-    async publish(batch) {
+    async publish(batch, { count, time }) {
       // Ahead of publishing, not inside it: interleaved, encode and wire are one number.
-      const t0 = performance.now();
+      const encoded = time("encode");
       const payloads = batch.map((p) => Buffer.from(JSON.stringify(event(p, opts))));
-      const t1 = performance.now();
+      encoded();
 
+      // What the sink actually waited: time blocked on a full outstanding window.
+      const blocked = time("blocked");
       for (const data of payloads) {
         const full = flow.publish({ data, attributes });
         if (full) await full;
       }
+      blocked();
       // Started, not awaited: the run must not wait on a subscriber to make progress.
       sampled ??= opts.sample ? readOneBack() : undefined;
 
-      stats.encodeMs += t1 - t0;
-      stats.blockedMs += performance.now() - t1;
-      return payloads.length;
+      count("handed over", payloads.length);
     },
 
     sample: () => sampled ?? Promise.resolve(undefined),
 
     async drain() {
-      const at = performance.now();
       // Rejects if any publish failed. Collecting per batch instead costs 76% and saves no RSS.
       const ids = await flow.all();
       await topic.flush();
-      stats.drainMs += performance.now() - at;
-      stats.msgs += ids.length;
-      return stats.msgs;
+      return ids.length;
     },
-
-    stats: () => stats,
 
     // Only the safety net for a throw before `drain`, so it repeats rather than assumes.
     async [Symbol.asyncDispose]() {

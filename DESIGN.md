@@ -177,6 +177,23 @@ Fetch time is clamped so a read still in flight across a flush isn't billed to i
 end to end put the flush in `fetch`, and since parse is the remainder, parse paid for the same
 error twice.
 
+Two of its maps are the caller's rather than the pipeline's. `ctx.count(name, n)` sums into
+`counts` and `ctx.time(name)` returns a stop function that sums into `timings`, and `parse`,
+`normalize` and `sink` all receive the same `ctx` — so the stage that *reads* a value can say what
+the read cost and what it lost, which is the one thing a rejection cannot tell you: a truncated
+title or a coerced-away price still validates. Caller timings stay out of `phases` because they
+nest inside one. An encode timer inside a sink is a breakdown of `sink`, not a sibling of it, and
+`phases.pct` is a share of the phase total — merging overlapping spans in would push it past 100%.
+They overlap each other too: 50k acks awaited as a group sum to 688 seconds of a 1.4-second run,
+and dividing that by the message count is how the queue example gets a mean ack and an in-flight
+count out of one number. A caller timing is a total, not an elapsed.
+
+A failed run says how far it got. The `Report` it would have returned dies with the throw, so
+`ingest failed` carries the rows, the rejections and the counts it had reached, and a caller that
+wants to see where an import stopped writes nothing to get it. Handing the partial report back
+instead — on the error, or through a resolved promise — was built and then cut: only the log line
+had a consumer, and a rejection that carries a report invites reading it as one.
+
 `chunkBytes` caps what one read hands to parse. `fetch` coalesces and can answer with megabytes
 regardless of how the server wrote them; capping that is core's job, not the adapter's, because
 every source has the problem and the budget belongs next to `batchSize`.

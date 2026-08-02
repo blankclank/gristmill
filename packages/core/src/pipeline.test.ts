@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Decompress } from "./decompress.ts";
-import { noopLogger } from "./logger.ts";
+import { createLogger, noopLogger } from "./logger.ts";
 import { run } from "./pipeline.ts";
 import { TruncatedRead, type SourceReader } from "./ports.ts";
 
@@ -137,6 +137,77 @@ test("ctx.count lands in the returned report", async () => {
   assert.deepEqual(report.counts, { "streams-opened": 1, lucky: 10 });
   assert.notEqual(report.phases.sink, undefined);
   assert.notEqual(report.timeToFirstRowMs, null);
+});
+
+test("ctx.time accumulates across batches, and stays out of the phases", async () => {
+  const report = await run({
+    source: memorySource(rowsText(30)),
+    ref,
+    parse: lines,
+    batchSize: 10,
+    logger: noopLogger,
+    sink(_batch, { time }) {
+      const stop = time("encode");
+      burn(5);
+      stop();
+    },
+  });
+
+  assert.deepEqual(Object.keys(report.timings), ["encode"]);
+  assert.equal(report.timings.encode! >= 12, true); // three batches, 5 ms each
+  // A caller's span is a breakdown of the phase it ran in, not a row beside it.
+  assert.equal(report.phases.encode, undefined);
+  assert.equal(report.phases.sink!.ms >= report.timings.encode!, true);
+});
+
+test("normalize is handed the same ctx as the sink", async () => {
+  const report = await run({
+    source: memorySource(rowsText(20)),
+    ref,
+    parse: lines,
+    batchSize: 10,
+    // What a lossy read costs is only visible from inside it: this row still validates.
+    normalize: (row: string, { count, time }) => {
+      const stop = time("coerce");
+      const n = Number(row.replace("row-", ""));
+      if (n % 4 === 0) count("rounded");
+      stop();
+      return { n };
+    },
+    schema: evenNumbers,
+    logger: noopLogger,
+    sink: () => {},
+  });
+
+  assert.equal(report.counts.rounded, 5);
+  assert.notEqual(report.timings.coerce, undefined);
+});
+
+test("a failed run says how far it got, since the report dies with the throw", async () => {
+  const logged: string[] = [];
+
+  await assert.rejects(
+    run({
+      source: memorySource(rowsText(1000)),
+      ref,
+      parse: lines,
+      batchSize: 100,
+      normalize: (row: string) => ({ n: Number(row.replace("row-", "")) }),
+      schema: evenNumbers,
+      logger: createLogger({ level: "error", pretty: false, sink: (l) => logged.push(l) }),
+      sink(batch, { count }) {
+        if (batch[0]!.n >= 200) throw new Error("store is down");
+        count("kept", batch.length);
+      },
+    }),
+    /store is down/,
+  );
+
+  const failed = JSON.parse(logged.at(-1)!) as Record<string, unknown>;
+  assert.equal(failed.msg, "ingest failed");
+  assert.equal(failed.rows, 200); // the two batches that landed, not the one that threw
+  assert.equal(failed.rejected, 150); // three batches validated, 50 odd rows each
+  assert.equal(failed.kept, 100);
 });
 
 test("a failing sink surfaces instead of being swallowed", async () => {

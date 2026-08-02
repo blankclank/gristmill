@@ -37,8 +37,6 @@ await using queue = await openPublisher({
   ack: ACK,
 });
 
-let published = 0;
-
 const report = await run({
   source: httpSource(),
   ref: { uri: csvFeed(fixture.origin, ROWS) },
@@ -48,13 +46,15 @@ const report = await run({
   normalize: csvProduct,
   schema: productSchema,
 
-  async sink(batch) {
-    published += PUBLISH ? await queue.publish(batch) : batch.length;
+  async sink(batch, ctx) {
+    if (PUBLISH) await queue.publish(batch, ctx);
+    else ctx.count("published", batch.length);
   },
 });
 
 const stored = PUBLISH ? await queue.count() : 0;
-const stats = queue.stats();
+const published = report.counts.published ?? 0;
+const t = report.timings;
 
 console.log(
   `\n${report.rows.toLocaleString()} rows read, ${report.issues.rows} rejected,` +
@@ -63,14 +63,14 @@ console.log(
 console.log(`peak RSS ${report.peakRssMb} MB over ${(report.bytes / 1e6).toFixed(1)} MB of feed`);
 for (const [name, p] of Object.entries(report.phases)) {
   console.log(`  ${name.padEnd(9)} ${String(p.ms).padStart(6)} ms  ${p.pct}%`);
-  if (name === "sink" && stats.msgs) {
+  // On the timing, not on `published`: PUBLISH=0 counts rows through a sink that times nothing.
+  if (name === "sink" && t.publish !== undefined) {
     console.log(
-      `    encode  ${stats.encodeMs.toFixed(0).padStart(4)} ms` +
-        `   publish ${stats.publishMs.toFixed(0)} ms   ` +
+      `    encode  ${String(t.encode).padStart(4)} ms   publish ${t.publish} ms   ` +
         (ACK
-          ? `mean ack ${(stats.waitMs / stats.msgs).toFixed(2)} ms` +
-            `   ~${Math.round(stats.waitMs / stats.publishMs)} in flight`
-          : `flush ${stats.waitMs.toFixed(0)} ms`),
+          ? `mean ack ${(t.wait! / published).toFixed(2)} ms` +
+            `   ~${Math.round(t.wait! / t.publish)} in flight`
+          : `flush ${t.wait} ms`),
     );
   }
 }

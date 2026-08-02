@@ -55,6 +55,29 @@ test("phases accumulate across calls and report a share", () => {
   assert.deepEqual(phases.sink, { ms: 400, pct: 40 });
 });
 
+test("caller timings accumulate, overlap, and stay out of the phases", () => {
+  const c = clock();
+  const m = createMetrics({ now: c.now });
+
+  const stopPhase = m.phase("sink");
+  for (let i = 0; i < 2; i++) {
+    const stopEncode = m.time("encode");
+    c.advance(150);
+    stopEncode();
+  }
+  // Two spans over the same 100 ms: a caller timing is a total, not an elapsed.
+  const first = m.time("wait");
+  const second = m.time("wait");
+  c.advance(100);
+  first();
+  second();
+  stopPhase();
+
+  const r = m.report();
+  assert.deepEqual(r.timings, { encode: 300, wait: 200 });
+  assert.deepEqual(r.phases, { sink: { ms: 400, pct: 100 } });
+});
+
 test("counts tally by name", () => {
   const m = createMetrics({ now: clock().now });
   m.count("rejected");

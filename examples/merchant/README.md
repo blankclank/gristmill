@@ -44,7 +44,7 @@ and then validates. That is not a shim to write, it is a seam to move:
 
 What it costs: the original's rejections named the source element (`g:price`), and these name
 the field it failed to become (`priceAmount`). What it buys is that neither half does the
-other's job.
+other's job. `ctx.count` gives the element back — see *What the run reports*.
 
 Coercion is [`@gristmill/coerce`](../../packages/coerce), not hand-rolled — the same call the
 other two examples make. That is not tidiness. A hand-rolled `"1,234.56 USD"` reads as `1.234`
@@ -140,6 +140,40 @@ The topic is `papi.product-api.feed-import-product` and the payload mirrors the 
 `ProductProcessedEvent` field for field. `urlUniqueId` is a digest of the URL, standing in for
 the importer's own keying rule — a feed id repeats across merchants and a third of rows carry
 no gtin.
+
+## What the run reports
+
+An importer files a record of the run, not only the products. Everything one needs is on the
+`RunReport` that `run()` returns — `rows`, `bytes` off the wire, `ms`, `peakRssMb`, the six
+`phases`, `issues.byPath` and up to 500 sampled rejects with the absolute row number — plus the
+two maps this example fills itself.
+
+**`counts`, which is where the source element went.** A rejection says `priceAmount` was
+missing. Only a counter in `normalize` can say the feed *sent* a `g:price` and this could not
+read it, and only a counter can see a read that lost something and validated anyway. Over the
+200,000-row fixture:
+
+```
+counted: { 'g:price unreadable': 1681,        'g:sale_price unreadable': 1720,
+           'g:availability unrecognised': 1588, 'g:gender dropped': 1488,
+           'handed over': 198007 }
+```
+
+The first is a subset of the 1993 rejections — 1681 of them sent a price that would not parse,
+and the rest sent none at all. The other three are invisible without it: `salePriceAmount`,
+`stockStatus` and the gender attribute are all nullable or defaulted, so 1720 sale prices went
+missing without a single rejected row.
+
+**`timings`, which is the sink's own breakdown.** [`publisher.ts`](src/lib/publisher.ts) times
+its encode and its blocked-on-outstanding wait through `ctx.time`, so they land in
+`report.timings` under the `sink` phase they nest inside rather than in a stats object beside
+it. The drain is not there on purpose: it runs after `run()` has returned, so it is the
+caller's tail, not a phase.
+
+**A failed import says how far it got, and this file does nothing to get that.** The report
+dies with the throw, so `run()` logs `ingest failed` with the rows, the rejections and the
+counts it had reached — and the example needs no catch at all. An import that dies on batch
+401 says it read 40,000 rows rather than saying nothing.
 
 ## Shape
 

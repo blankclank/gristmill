@@ -18,7 +18,7 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 238 tests green — gzip unzips itself, and `RunReport` carries the source stat |
+| `run()` pipeline, batching, metrics, issue reporting | done, 257 tests green — gzip unzips itself, `RunReport` carries the source stat, and a failed run logs how far it got |
 | CSV + XML + JSON + JSONL parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
 | `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat |
@@ -336,6 +336,48 @@ Four things worth recording, because three of them cost a session each:
 
 `pipeline.test.ts` pins the fixed behaviour — *"a gzipped source holds the source too, not only a
 plain one"*. Reverted to `pipeThrough` it fails with `first batch cost 165 chunks of 165`.
+
+### 8. The caller's half of the report — **done**
+
+`Ctx` was `count` and `log`, and only `parse` and `sink` were given one. Three things followed from
+that, all of them worked around in the examples rather than in the library:
+
+- **The stage that reads a value could not report on it.** `normalize` took `(raw)` alone, so every
+  lossy read — a truncated title, a price that would not coerce, a synonym mapped to `unknown` —
+  was invisible. Rejections name the field a value failed to *become*; a value that was quietly
+  reduced and then validated names nothing. `normalize` now takes `(raw, ctx)`. The one trap is at
+  the call site: `batch.map(normalize)` hands `map`'s index in as the second argument, so it has to
+  be `batch.map((raw) => normalize(raw, ctx))`.
+- **Counting was integers only.** Both publisher-backed examples had grown their own
+  `performance.now()` accumulators and their own stats type to carry encode and blocked time, and
+  `examples/queue` then hand-nested them under the `sink` row while printing `report.phases`.
+  `ctx.time(name)` returns a stop function and the ms land in `report.timings`. Two callers already
+  hand-rolling it is what made it a port rather than a guess.
+- **`timings` is a second map, not more rows in `phases`.** A caller's span nests inside a phase by
+  construction, and `phases.pct` is a share of the phase total — merging overlapping spans in
+  pushes it past 100% and quietly corrupts numbers the READMEs publish. Separate map, ms only: no
+  pct can be honest about a span that overlaps another.
+
+And a failed run now says how far it got. The `catch` already built `metrics.report()` twice to log
+`rows`; it builds it once and logs the rejections and the counts with it, so an import that dies on
+batch 401 says it read 40,000 rows rather than nothing.
+
+**Three ways of handing the partial report *back* were built or considered, and all three are
+gone.** This is the same rule as `EventPublisher`, applied to work already written:
+
+- **On the error.** `Object.assign(err, { report })` plus an exported `reportOf(err)` to read it.
+  Built, tested, and cut: the only caller was its own test. The merchant example that was supposed to
+  want it got a straight read instead, once the log line carried the numbers — six lines of catch,
+  print and rethrow around one `throw err`.
+- **`RunReport.ok`.** Added so a *filed* partial report could be told from a small feed. It only
+  makes sense for the caller above, which does not exist, and whoever holds the promise never needs
+  it: the run resolved or it threw.
+- **An awaitable handle carrying a live `.report`.** `await handle` still throws, so the caller
+  still writes the same `try/catch`, and the only thing it adds is polling mid-run — which `logger`
+  already does at 1/s.
+
+What survives is the line a human reads. When something files import runs into a table, the shape
+it wants will be knowable rather than guessed.
 
 ---
 

@@ -50,7 +50,10 @@ the same shape as DESIGN's size sweep, where plain sources hold a horizontal lin
 
 ### Which round trip, and what it costs
 
-`publish` times encoding apart from the wait, so the sink line breaks down. 300k rows,
+`publish` times encoding apart from the wait through `ctx.time`, so those land in the run's
+own `report.timings` and the sink line breaks down under itself. The acks are awaited as a
+group, so `wait` sums well past wall clock — divided by the message count it is the mean ack,
+and divided by `publish` it is how many were in flight. 300k rows,
 `BATCH=1000`, median of three under the container limits above:
 
 | | ms | rows/sec | sink share | peak RSS | delivered |

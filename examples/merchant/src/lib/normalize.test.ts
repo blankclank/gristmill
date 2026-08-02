@@ -1,9 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { noopLogger, type Ctx } from "@gristmill/core";
+import type { XmlNode } from "@gristmill/parsers";
 import { googleMerchantProduct } from "./normalize.ts";
 import { productSchema } from "./product.ts";
 
-const read = googleMerchantProduct({ feedId: "feed-1", isAdult: false, countryCode: "DK" });
+const product = googleMerchantProduct({ feedId: "feed-1", isAdult: false, countryCode: "DK" });
+
+const silent: Ctx = { count: () => {}, time: () => () => {}, log: noopLogger };
+const read = (row: XmlNode) => product(row, silent);
+
+/** The same read, with what it reported about itself. */
+const counting = (row: XmlNode) => {
+  const counts: Record<string, number> = {};
+  product(row, { ...silent, count: (name, n = 1) => void (counts[name] = (counts[name] ?? 0) + n) });
+  return counts;
+};
 
 const item = (over: Record<string, unknown> = {}) => ({
   "g:title": "Kasserolle",
@@ -114,6 +126,21 @@ test("a damaged first image does not take the rest of the repeat down", () => {
     "https://cdn.example.test/2.jpg",
     "https://cdn.example.test/3.jpg",
   ]);
+});
+
+test("what a read loses is counted, because no rejection will name it", () => {
+  // A rejection says `priceAmount`; only the counter says the feed sent a price this could not read.
+  assert.deepEqual(counting(item({ "g:price": "nonsense" })), { "g:price unreadable": 1 });
+  // The rest are nullable or accepted downstream, so they vanish with no rejection at all.
+  assert.deepEqual(counting(item({ "g:sale_price": "gratis" })), { "g:sale_price unreadable": 1 });
+  assert.deepEqual(counting(item({ "g:availability": "flimflam" })), {
+    "g:availability unrecognised": 1,
+  });
+  assert.deepEqual(counting(item({ "g:gender": "robot" })), { "g:gender dropped": 1 });
+  assert.deepEqual(counting(item({ "g:title": "x".repeat(600) })), { "title truncated": 1 });
+
+  // Absent is not unreadable: a feed that never sends the element has lost nothing.
+  assert.deepEqual(counting(item()), {});
 });
 
 test("what normalize returns for a whole row satisfies the schema", () => {

@@ -7,6 +7,8 @@ import { emptyIssues, validateBatch, type Draft, type IssueSummary } from "./val
 
 export type Ctx = {
   count: (name: string, n?: number) => void;
+  /** Starts a caller-owned timer against the report's own clock. Call the result to stop it. */
+  time: (name: string) => () => void;
   log: Logger;
 };
 
@@ -28,7 +30,7 @@ type Common<Raw> = {
 };
 
 export type ValidatedOptions<Raw, Out, In = unknown> = Common<Raw> & {
-  normalize?: (raw: Raw) => Draft<NoInfer<In>>;
+  normalize?: (raw: Raw, ctx: Ctx) => Draft<NoInfer<In>>;
   schema: StandardSchemaV1<In, Out>;
   sink: (batch: Out[], ctx: Ctx) => void | Promise<void>;
   /** Default 500. Counts are always complete. */
@@ -68,7 +70,7 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
   const log = (opts.logger ?? createLogger()).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
   const count = (name: string, n?: number) => metrics.count(name, n);
-  const ctx: Ctx = { count, log };
+  const ctx: Ctx = { count, time: (name) => metrics.time(name), log };
   const issues = emptyIssues();
 
   signal?.throwIfAborted();
@@ -142,7 +144,8 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
     let normalizeMs = 0;
     if (normalize) {
       const t = metrics.now();
-      inputs = batch.map(normalize);
+      // Not point-free: `map` passes the index, and `normalize` now takes a second parameter.
+      inputs = batch.map((raw) => normalize(raw, ctx));
       normalizeMs = metrics.now() - t;
       metrics.record("normalize", normalizeMs);
     }
@@ -210,10 +213,13 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
     // however many turns that chain takes, and a `parse` that pipes with `preventCancel` never
     // propagates it at all. Awaited, so on return the read is over.
     await source_.cancel(err).catch(() => {});
+    // How far it got, since the report it would have returned dies with the throw.
+    const reached = metrics.report();
+    const far = { rows: reached.rows, rejected: issues.rows, ...reached.counts };
     if (signal?.aborted && err === signal.reason) {
-      log.info("cancelled", { rows: metrics.report().rows });
+      log.info("cancelled", far);
     } else {
-      log.error("ingest failed", { err, rows: metrics.report().rows });
+      log.error("ingest failed", { err, ...far });
     }
     throw err;
   } finally {

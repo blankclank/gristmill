@@ -71,7 +71,6 @@ const feed =
   `${fixture.origin}/feed?rows=${ROWS}&format=xml&ns=g&bad=${BAD}&messy=${MESSY}` +
   `&fields=${FIELDS}`;
 
-let published = 0;
 let first: Product | undefined;
 
 const report = await run({
@@ -85,14 +84,17 @@ const report = await run({
   normalize: googleMerchantProduct(IMPORT),
   schema: productSchema,
 
-  async sink(batch) {
+  async sink(batch, ctx) {
     first ??= batch[0];
-    published += broker ? await broker.publish(batch) : batch.length;
+    if (broker) await broker.publish(batch, ctx);
+    else ctx.count("handed over", batch.length);
   },
 });
 
-// The last batches are still on the wire when `run` returns.
-const acked = broker ? await broker.drain() : published;
+// The last batches are still on the wire when `run` returns, so this is nobody's phase.
+const drainAt = performance.now();
+const acked = broker ? await broker.drain() : (report.counts["handed over"] ?? 0);
+const drainMs = performance.now() - drainAt;
 
 console.log("\nfirst product:", first);
 console.log(
@@ -101,14 +103,16 @@ console.log(
 );
 console.log("why rejected:", report.issues.byPath);
 console.log("first rejects:", report.issues.sample.slice(0, 3));
+console.log("counted:", report.counts);
 
 if (broker) {
-  const s = broker.stats();
+  const t = report.timings;
   console.log(
-    `\npublish: encode ${s.encodeMs.toFixed(0)} ms, sink blocked ${s.blockedMs.toFixed(0)} ms` +
-      ` on ${OUTSTANDING.toLocaleString()} outstanding, drain ${s.drainMs.toFixed(0)} ms`,
+    `\npublish: encode ${t.encode} ms, sink blocked ${t.blocked} ms` +
+      ` on ${OUTSTANDING.toLocaleString()} outstanding, drain ${drainMs.toFixed(0)} ms`,
   );
-  if (acked !== published) console.log(`${published - acked} handed over but never acked`);
+  const handed = report.counts["handed over"] ?? 0;
+  if (acked !== handed) console.log(`${handed - acked} handed over but never acked`);
 
   const back = await broker.sample();
   if (back) console.dir({ "one message read back": back }, { depth: 5 });

@@ -15,6 +15,12 @@ export type Report = {
   peakRssMb: number;
   phases: Record<Phase, { ms: number; pct: number }>;
   counts: Record<string, number>;
+  /**
+   * Caller-owned, ms. No pct: a caller's span nests inside a phase rather than beside it, and
+   * concurrent spans under one name sum past wall clock — which is what makes a mean and an
+   * in-flight count out of one number.
+   */
+  timings: Record<string, number>;
 };
 
 const rss = () =>
@@ -36,6 +42,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
   const start = now();
   const phases: Record<Phase, number> = {};
   const counts: Record<string, number> = {};
+  const timings: Record<string, number> = {};
   let rows = 0;
   let bytes = 0;
   let firstRowAt: number | null = null;
@@ -54,6 +61,14 @@ export function createMetrics(opts: MetricsOptions = {}) {
     /** Add to a phase directly, for time measured somewhere a timer can't wrap. */
     record(name: Phase, ms: number) {
       phases[name] = (phases[name] ?? 0) + ms;
+    },
+
+    /** The caller's own stopwatch. Kept apart from `phases`: these spans nest inside one. */
+    time(name: string): () => void {
+      const t = now();
+      return () => {
+        timings[name] = (timings[name] ?? 0) + (now() - t);
+      };
     },
 
     /** So callers time against the same clock the report uses. */
@@ -106,6 +121,9 @@ export function createMetrics(opts: MetricsOptions = {}) {
           Object.entries(phases).map(([k, v]) => [k, { ms: Math.round(v), pct: Math.round((v / total) * 100) }]),
         ),
         counts,
+        timings: Object.fromEntries(
+          Object.entries(timings).map(([k, v]) => [k, Math.round(v)]),
+        ),
       };
     },
   };
@@ -125,5 +143,8 @@ export function logReport(log: Logger, report: Report, fields?: Fields): void {
   });
   for (const [name, p] of Object.entries(report.phases)) {
     log.info(`phase ${name}`, { ms: p.ms, pct: `${p.pct}%` });
+  }
+  for (const [name, ms] of Object.entries(report.timings)) {
+    log.info(`timing ${name}`, { ms });
   }
 }

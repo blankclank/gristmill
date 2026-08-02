@@ -2,8 +2,11 @@
 //
 // The importer this came from validated then mapped, so its rejections named the source
 // element (`g:price`); here they name the field it failed to become (`priceAmount`).
+// `ctx.count` gives the element back, and is the only way to see a read that lost
+// something and validated anyway.
 
 import { coerceMoney, coerceStock, exponentOf } from "@gristmill/coerce";
+import type { Ctx } from "@gristmill/core";
 import type { XmlNode } from "@gristmill/parsers";
 import { ATTRIBUTES, type ImportInformation } from "./product.ts";
 
@@ -108,7 +111,7 @@ const shipmentTo = (v: unknown, countryCode: string): XmlNode | undefined => {
 };
 
 /** Keys keep their `g:` prefix; the unprefixed ones are the Atom and RSS 1.0 alternates. */
-export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode) => {
+export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode, ctx: Ctx) => {
   const at = (name: string, ...alternates: string[]) =>
     [row[`g:${name}`], ...alternates.map((a) => row[a])].find((v) => text(v) !== undefined);
 
@@ -116,12 +119,28 @@ export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode)
   const node = (name: string, ...alternates: string[]) =>
     [row[`g:${name}`], ...alternates.map((a) => row[a])].find((v) => v !== undefined && v !== "");
 
-  const regular = price(at("price"));
-  const onSale = price(at("sale_price"));
+  /** Sent and unreadable. Absent is not the same thing, and `at` only answers when there is text. */
+  const unread = (name: string, sent: unknown, read: unknown) => {
+    if (sent !== undefined && (read === undefined || read === null)) ctx.count(name);
+  };
+
+  const sent = {
+    price: at("price"),
+    salePrice: at("sale_price"),
+    availability: at("availability"),
+    gender: at("gender"),
+  };
+
+  const regular = price(sent.price);
+  const onSale = price(sent.salePrice);
   const inEffect = isSalePriceDateInEffect(lower(at("sale_price_effective_date")));
   // A sale price in effect *is* the price, which is what the importer publishes.
   const sale = onSale.amount !== undefined && onSale.currency !== undefined && inEffect;
   const paid = sale ? onSale : regular;
+
+  unread("g:price unreadable", sent.price, regular.amount);
+  // Nullable downstream, so this one disappears without a rejection to name it.
+  unread("g:sale_price unreadable", sent.salePrice, onSale.amount);
 
   const ship = shipmentTo(node("shipping", "shipping"), info.countryCode);
   const shipping = price(ship?.["g:price"] ?? ship?.["price"]);
@@ -129,8 +148,19 @@ export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode)
   const link = node("link", "link");
   const adult = lower(at("adult"));
 
+  const title = clean(at("title", "title"), 500);
+  // At the limit rather than over it: `clean` has already cut, so the pre-cut length is gone.
+  if (title?.length === 500) ctx.count("title truncated");
+
+  // `unknown` is what a synonym nobody recognises reads as, and the schema accepts it.
+  const stock = coerceStock(text(sent.availability));
+  unread("g:availability unrecognised", sent.availability, stock === "unknown" ? null : stock);
+
+  const sex = gender(sent.gender);
+  unread("g:gender dropped", sent.gender, sex);
+
   return {
-    title: clean(at("title", "title"), 500),
+    title,
     originalUrl: text(link) ?? text((link as XmlNode | undefined)?.["@href"]),
     // Whole, not through `at`: a damaged first entry would take every later one down.
     imageUrls: [
@@ -143,7 +173,7 @@ export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode)
     salePriceAmount: sale ? onSale.amount : null,
     shippingPriceAmount: shipping.amount ?? null,
 
-    stockStatus: coerceStock(text(at("availability"))),
+    stockStatus: stock,
     availabilityDate: text(at("availability_date")) ?? null,
 
     description: clean(at("description", "description", "summary"), 5000),
@@ -161,7 +191,7 @@ export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode)
       ...attribute("google_category", attributeValue(at("google_product_category"))),
       ...attribute("category", attributeValue(at("product_type"))),
       ...attribute("color", attributeValue(at("color"))),
-      ...attribute("gender", gender(at("gender"))),
+      ...attribute("gender", sex),
       ...attribute("size", attributeValue(at("size"))),
       ...attribute("size_system", attributeValue(at("size_system"))),
       ...attribute("size_type", attributeValue(at("size_type"))),

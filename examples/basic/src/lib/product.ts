@@ -59,4 +59,5 @@ export function summarize(report: RunReport, kept: number): void {
   );
   console.log("why rejected:", report.issues.byPath);
   console.log("first rejects:", report.issues.sample.slice(0, 2));
+  if (Object.keys(report.counts).length) console.log("counted:", report.counts);
 }
