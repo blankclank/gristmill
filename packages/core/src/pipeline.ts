@@ -203,6 +203,11 @@ export async function run<Raw, Out>(opts: PipelineOptions<Raw, Out>): Promise<Ru
       throw new TruncatedRead(ref.uri, bytes, stat.size);
     }
   } catch (err) {
+    // The socket is this function's to close rather than the throw's to carry back up `parse`:
+    // cancel does reach the source through a stream chain built the usual way, but only after
+    // however many turns that chain takes, and a `parse` that pipes with `preventCancel` never
+    // propagates it at all. Awaited, so on return the read is over.
+    await source_.cancel(err).catch(() => {});
     if (signal?.aborted && err === signal.reason) {
       log.info("cancelled", { rows: metrics.report().rows });
     } else {
