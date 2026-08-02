@@ -1,7 +1,5 @@
 import type { Fields, Logger } from "./logger.ts";
 
-export type Phase = string;
-
 export type Report = {
   /** Rows parsed out of the feed, whether or not validation kept them. */
   rows: number;
@@ -13,7 +11,8 @@ export type Report = {
   /** Streaming health: if this is large, something buffered before yielding. */
   timeToFirstRowMs: number | null;
   peakRssMb: number;
-  phases: Record<Phase, { ms: number; pct: number }>;
+  /** `run()` records open, fetch, parse, normalize, validate and sink. Not a closed set. */
+  phases: Record<string, { ms: number; pct: number }>;
   counts: Record<string, number>;
   /**
    * Caller-owned, ms. No pct: a caller's span nests inside a phase rather than beside it, and
@@ -40,7 +39,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
   const log = opts.logger;
 
   const start = now();
-  const phases: Record<Phase, number> = {};
+  const phases: Record<string, number> = {};
   const counts: Record<string, number> = {};
   const timings: Record<string, number> = {};
   let rows = 0;
@@ -51,7 +50,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
 
   return {
     /** Per batch, never per row — the closure costs. */
-    phase(name: Phase): () => void {
+    phase(name: string): () => void {
       const t = now();
       return () => {
         phases[name] = (phases[name] ?? 0) + (now() - t);
@@ -59,7 +58,7 @@ export function createMetrics(opts: MetricsOptions = {}) {
     },
 
     /** Add to a phase directly, for time measured somewhere a timer can't wrap. */
-    record(name: Phase, ms: number) {
+    record(name: string, ms: number) {
       phases[name] = (phases[name] ?? 0) + ms;
     },
 

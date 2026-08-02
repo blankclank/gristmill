@@ -58,6 +58,20 @@ test("pretty output stays on one line and quotes spaced values", () => {
   assert.equal(lines[0]!.split("\n").length, 1);
 });
 
+test("a runtime with no `process` still gets a logger", () => {
+  // Synchronous throughout: nothing else on the loop gets a turn while the global is gone.
+  const saved = globalThis.process;
+  // @ts-expect-error the point of the test is that the module survives without it
+  delete globalThis.process;
+  try {
+    const lines: string[] = [];
+    createLogger({ sink: (l) => lines.push(l) }).info("hello");
+    assert.equal(lines.length, 1);
+  } finally {
+    globalThis.process = saved;
+  }
+});
+
 test("noopLogger discards", () => {
   noopLogger.error("nothing happens");
   assert.equal(noopLogger.enabled("error"), false);

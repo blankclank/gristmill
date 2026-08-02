@@ -3,7 +3,6 @@ import {
   SourceChanged,
   type SourceOpen,
   type SourceReader,
-  type SourceRef,
   type SourceStat,
 } from "@gristmill/core";
 
@@ -14,7 +13,9 @@ function statOf(res: Response): SourceStat {
   // `fetch` decodes `content-encoding`, so a stated length would count bytes nobody receives.
   const stated = res.headers.get("content-encoding") ? null : res.headers.get("content-length");
   const raw = total === "*" ? null : (total ?? stated);
-  const size = raw === null ? NaN : Number(raw);
+  // Truthiness, not a null check: `Number("")` is 0, and a stated size of 0 makes `run()`
+  // throw TruncatedRead over a feed that read fine.
+  const size = raw ? Number(raw) : NaN;
   return {
     size: Number.isFinite(size) ? size : undefined,
     etag: res.headers.get("etag") ?? undefined,
@@ -40,7 +41,7 @@ export type HttpSourceOptions = {
  */
 export function httpSource(opts: HttpSourceOptions = {}): SourceReader {
   return {
-    async stat(ref: SourceRef): Promise<SourceStat> {
+    async stat(ref): Promise<SourceStat> {
       const res = await fetch(ref.uri, { method: "HEAD", headers: opts.headers });
       if (!res.ok) throw new Error(`HEAD ${ref.uri} -> ${res.status}`);
       return statOf(res);

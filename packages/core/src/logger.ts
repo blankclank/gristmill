@@ -43,13 +43,13 @@ function render(v: unknown): string {
 }
 
 export function createLogger(opts: LoggerOptions = {}): Logger {
-  const env = typeof process !== "undefined" ? process.env : {};
-  const level =
-    opts.level ??
-    (LEVELS.includes(env.LOG_LEVEL as Level) ? (env.LOG_LEVEL as Level) : "info");
+  // Bound once: `process.stdout` below is as absent as `process.env` is, off Node.
+  const proc = typeof process !== "undefined" ? process : undefined;
+  const env = proc?.env ?? {};
+  const named = env.LOG_LEVEL as Level | undefined;
+  const level = opts.level ?? (named && LEVELS.includes(named) ? named : "info");
   const pretty =
-    opts.pretty ??
-    (env.LOG_FORMAT ? env.LOG_FORMAT === "pretty" : Boolean((process.stdout as { isTTY?: boolean })?.isTTY));
+    opts.pretty ?? (env.LOG_FORMAT ? env.LOG_FORMAT === "pretty" : Boolean(proc?.stdout?.isTTY));
   const sink = opts.sink ?? ((line: string) => console.log(line));
   const now = opts.now ?? (() => new Date());
   const bindings = opts.bindings ?? {};

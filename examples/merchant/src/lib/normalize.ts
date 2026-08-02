@@ -5,7 +5,7 @@
 // `ctx.count` gives the element back, and is the only way to see a read that lost
 // something and validated anyway.
 
-import { coerceMoney, coerceStock, exponentOf } from "@gristmill/coerce";
+import { coerceDate, coerceMoney, coerceStock, exponentOf } from "@gristmill/coerce";
 import type { Ctx } from "@gristmill/core";
 import type { XmlNode } from "@gristmill/parsers";
 import { ATTRIBUTES, type ImportInformation } from "./product.ts";
@@ -37,7 +37,10 @@ const decode = (s: string): string =>
     if (body[0] !== "#") return Object.hasOwn(NAMED, body) ? NAMED[body]! : whole;
     const code =
       body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    // Lone surrogates and out-of-range code points throw out of fromCodePoint, and a throw
+    // here leaves `normalize` — which aborts the run rather than rejecting the row.
+    const legal = code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+    return legal ? String.fromCodePoint(code) : whole;
   });
 
 /** A merchant's own markup, flattened. Long values are truncated, never rejected for length. */
@@ -49,7 +52,8 @@ const clean = (v: unknown, max: number): string | null => {
     decoded.includes("<") ?
       decoded.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<[^>]*>/g, " ")
     : decoded;
-  const out = stripped.replaceAll(" ", " ").replace(/\s+/g, " ").trim();
+  // `\s` covers NBSP and its narrow form, so the collapse handles them too.
+  const out = stripped.replace(/\s+/g, " ").trim();
   return out === "" ? null : out.slice(0, max);
 };
 
@@ -60,16 +64,24 @@ const price = (v: unknown): { amount?: number; currency?: string } => {
   return { amount: money.minor / 10 ** exponentOf(money.currency), currency: money.currency };
 };
 
-/** `2026-01-01T00:00Z/2026-02-01T00:00Z`. Absent or unparseable means in effect. */
+/** Anything before this is a placeholder rather than a window. */
+const YEAR_1900 = Date.UTC(1900, 0, 1);
+
+/**
+ * `2026-01-01T00:00Z/2026-02-01T00:00Z`. Absent or unparseable means in effect.
+ *
+ * Halves separately: `coerceDate` reads a whole "start / end" window as its start. And
+ * `coerceDate` rather than `new Date`, which off ISO 8601 is implementation-defined and
+ * reads a zoneless timestamp in the host's zone — see @gristmill/coerce/date.ts.
+ */
 function isSalePriceDateInEffect(date: string | null): boolean {
   if (!date) return true;
   const [start, end] = date.split("/");
-  if (!start || !end) return true;
-  const from = new Date(start);
-  const to = new Date(end);
-  if (isNaN(from.getTime()) || isNaN(to.getTime())) return true;
-  if (from.getFullYear() < 1900 || to.getFullYear() < 1900) return true;
-  const now = new Date();
+  const from = start === undefined ? undefined : coerceDate(start);
+  const to = end === undefined ? undefined : coerceDate(end);
+  if (from === undefined || to === undefined) return true;
+  if (from < YEAR_1900 || to < YEAR_1900) return true;
+  const now = Date.now();
   return !(now < from || now > to);
 }
 
@@ -133,7 +145,8 @@ export const googleMerchantProduct = (info: ImportInformation) => (row: XmlNode,
 
   const regular = price(sent.price);
   const onSale = price(sent.salePrice);
-  const inEffect = isSalePriceDateInEffect(lower(at("sale_price_effective_date")));
+  // Not `lower`: ISO 8601 spells `T` and `Z` in upper case, and the gate is case-sensitive.
+  const inEffect = isSalePriceDateInEffect(text(at("sale_price_effective_date")) ?? null);
   // A sale price in effect *is* the price, which is what the importer publishes.
   const sale = onSale.amount !== undefined && onSale.currency !== undefined && inEffect;
   const paid = sale ? onSale : regular;

@@ -59,6 +59,13 @@ test("a sale price in effect is the price, an expired one is not", () => {
   const expired = withSale("2020-01-01T00:00Z/2020-02-01T00:00Z");
   assert.equal(expired.priceAmount, 449.95);
   assert.equal(expired.salePriceAmount, null);
+
+  // Merchant Center's own spelling: an offset zone, and spaces around the separator.
+  assert.equal(withSale("2020-01-01T00:00+0100 / 2999-01-01T00:00+0100").salePriceAmount, 199.95);
+  // No zone is UTC, never the host's — the run's answer must not depend on TZ.
+  assert.equal(withSale("2020-01-01T00:00 / 2020-01-02T00:00").salePriceAmount, null);
+  // A window that is not a window at all leaves the sale price in effect.
+  assert.equal(withSale("soon / later").salePriceAmount, 199.95);
 });
 
 test("shipping is read out of the container element, not past it", () => {
@@ -95,6 +102,15 @@ test("an entity decodes, and one that only exists on Object.prototype does not",
   assert.equal(read(item({ "g:title": "Salt &amp; Pepper" })).title, "Salt & Pepper");
   assert.equal(read(item({ "g:title": "Caf&eacute; 30&deg;" })).title, "Café 30°");
   assert.equal(read(item({ "g:title": "Sofa &constructor; Ltd" })).title, "Sofa &constructor; Ltd");
+});
+
+test("a character reference nobody can encode stays written, rather than killing the run", () => {
+  // fromCodePoint throws on these, and a throw out of normalize takes the whole feed down.
+  assert.equal(read(item({ "g:title": "Pot &#99999999;" })).title, "Pot &#99999999;");
+  assert.equal(read(item({ "g:title": "Pot &#x110000;" })).title, "Pot &#x110000;");
+  assert.equal(read(item({ "g:title": "Pot &#xD800;" })).title, "Pot &#xD800;");
+  // The legal ones still decode, in both bases.
+  assert.equal(read(item({ "g:title": "Caf&#233; &#x2014; 3L" })).title, "Café — 3L");
 });
 
 test("markup is flattened and a long value truncated rather than rejected", () => {
