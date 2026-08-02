@@ -39,7 +39,12 @@ export async function decompressed(
   return gzipped ? inflated(rest, "gzip") : rest;
 }
 
-/** `pipe` carries the source's backpressure, and zlib's buffers are collectable. */
+/**
+ * `pipe` carries the source's backpressure, and zlib's buffers are collectable.
+ *
+ * Both casts cross the same seam: `node:stream`'s web types are its own declarations, not the
+ * lib.dom/undici `ReadableStream` every other signature here speaks. Same objects at runtime.
+ */
 function inflated(s: ReadableStream<Uint8Array>, how: Decompress): ReadableStream<Uint8Array> {
   const z =
     how === "gzip" ? createGunzip() : how === "deflate" ? createInflate() : createInflateRaw();

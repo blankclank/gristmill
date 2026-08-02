@@ -6,7 +6,6 @@ import {
   SourceChanged,
   type SourceOpen,
   type SourceReader,
-  type SourceRef,
   type SourceStat,
 } from "@gristmill/core";
 
@@ -27,7 +26,7 @@ async function statOf(path: string): Promise<SourceStat & { size: number }> {
  */
 export function fileSource(): SourceReader {
   return {
-    stat: (ref: SourceRef) => statOf(pathOf(ref.uri)),
+    stat: (ref) => statOf(pathOf(ref.uri)),
 
     async open(ref, range): Promise<SourceOpen> {
       const path = pathOf(ref.uri);

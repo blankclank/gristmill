@@ -21,7 +21,7 @@ export const SYMBOLS: readonly (readonly [string, string])[] = [
   ["zł", "PLN"], ["Kč", "CZK"], ["kr", "SEK"], ["Ft", "HUF"], ["лв", "BGN"],
   ["€", "EUR"], ["£", "GBP"], ["¥", "JPY"], ["₽", "RUB"], ["₴", "UAH"],
   ["₺", "TRY"], ["₹", "INR"], ["R$", "BRL"], ["$", "USD"],
-] as const;
+];
 
 const BY_CODE = new Map(SYMBOLS.map(([symbol, code]) => [code, symbol]));
 

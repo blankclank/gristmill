@@ -66,11 +66,13 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
   } = opts;
   if (!(chunkBytes >= 1)) throw new Error(`chunkBytes must be at least 1, got: ${chunkBytes}`);
   if (!(batchSize >= 1)) throw new Error(`batchSize must be at least 1, got: ${batchSize}`);
+  // One signature for both arms: inside the implementation the overloads are erased, so the
+  // union's `Out[] | Raw[]` parameter has no common type to call through.
   const sink = opts.sink as (batch: unknown[], ctx: Ctx) => void | Promise<void>;
   const log = (opts.logger ?? createLogger()).child({ uri: ref.uri });
   const metrics = createMetrics({ logger: log });
-  const count = (name: string, n?: number) => metrics.count(name, n);
-  const ctx: Ctx = { count, time: (name) => metrics.time(name), log };
+  // Detached, not wrapped: neither method reads `this`.
+  const ctx: Ctx = { count: metrics.count, time: metrics.time, log };
   const issues = emptyIssues();
 
   signal?.throwIfAborted();
@@ -158,6 +160,8 @@ export async function run<Raw, Out, In>(opts: PipelineOptions<Raw, Out, In>): Pr
       validateMs = metrics.now() - t;
       metrics.record("validate", validateMs);
     } else {
+      // Sound by the overloads rather than by this line: no schema means `RawOptions`, whose
+      // sink takes `Raw[]`, and `Out` is unbound on that arm.
       rows = inputs as Out[];
     }
 

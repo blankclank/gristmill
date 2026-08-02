@@ -1,7 +1,11 @@
 /** Attributes are `@name`, an element's own text alongside children is `#text`. */
-export type XmlNode = { [key: string]: string | XmlNode | Array<string | XmlNode> };
+export type XmlNode = { [key: string]: string | XmlNode | (string | XmlNode)[] };
 
-/** Null prototype because `__proto__` is a legal element name and would otherwise reach the inherited setter. */
+/**
+ * Null prototype because `__proto__` is a legal element name and would otherwise reach the
+ * inherited setter. Two hops, because `{ __proto__: null }` types as having no index signature
+ * at all — there is no overlap with `XmlNode` for a single assertion to narrow.
+ */
 const node = (): XmlNode => ({ __proto__: null }) as unknown as XmlNode;
 
 export type XmlOptions = {
