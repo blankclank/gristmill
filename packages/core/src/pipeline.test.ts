@@ -29,18 +29,22 @@ const memorySource = (text: string, chunkSize = 64): SourceReader => {
   };
 };
 
+// Decoding and splitting in one stage, the way every shipped parser does it. Two chained
+// stages leak an unhandled rejection when the source reader is cancelled mid-flight, from
+// node 26.4.0 on — no parser builds that shape, so neither should the stand-in for one.
 const lines = (bytes: ReadableStream<Uint8Array>): ReadableStream<string> => {
+  const decoder = new TextDecoder();
   let buf = "";
-  const text = bytes.pipeThrough(new TextDecoderStream());
-  return text.pipeThrough(
-    new TransformStream<string, string>({
+  return bytes.pipeThrough(
+    new TransformStream<Uint8Array, string>({
       transform(chunk, c) {
-        buf += chunk;
+        buf += decoder.decode(chunk, { stream: true });
         const parts = buf.split("\n");
         buf = parts.pop() ?? "";
         for (const p of parts) c.enqueue(p);
       },
       flush(c) {
+        buf += decoder.decode();
         if (buf) c.enqueue(buf);
       },
     }),
