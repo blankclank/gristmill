@@ -1,6 +1,7 @@
 import { isKind, KINDS, rng, rowCtx, saltOf, type Kind, type Row } from "./fields.ts";
 
-export type Field = {
+/** Reachable as `Schema[number]`; the package publishes `Schema`, not its element. */
+type Field = {
   /** Column header / tag name. Defaults to the kind name. Dotted names nest. */
   name: string;
   kind: Kind;
@@ -123,7 +124,7 @@ export const PRESETS = {
     "id,countryCode,currency,dot:priceDot,comma:priceComma,spaced:priceSpaced,iso:priceIso,pre:priceSymbolPre,post:priceSymbolPost,cents:priceCents,messy:priceMessy",
 } as const;
 
-export type PresetName = keyof typeof PRESETS;
+type PresetName = keyof typeof PRESETS;
 /** `hasOwn`, not `in`: `constructor` is on the prototype and is not a preset. */
 export const isPreset = (s: string): s is PresetName => Object.hasOwn(PRESETS, s);
 

@@ -45,6 +45,43 @@ test("nonsense is a 400, never a 200 serving something odd", () => {
 test("status forces a code, an unknown path is a 404", () => {
   assert.equal(handle(new Request("http://x/feed?status=503")).status, 503);
   assert.equal(handle(new Request("http://x/nope")).status, 404);
+
+  const limited = handle(new Request("http://x/feed?status=429&retryAfter=2"));
+  assert.equal(limited.headers.get("retry-after"), "2");
+});
+
+test("headStatus is the verb-conditional one: metadata refused, body served", async () => {
+  const q = "http://x/feed?bytes=1000&headStatus=405";
+  assert.equal(handle(new Request(q, { method: "HEAD" })).status, 405);
+
+  const get = handle(new Request(q));
+  assert.equal(get.status, 200);
+  await get.body?.cancel();
+});
+
+test("etag=none serves no validator, so If-None-Match cannot answer 304", async () => {
+  const tagged = handle(new Request("http://x/feed?rows=5"));
+  const etag = tagged.headers.get("etag")!;
+  await tagged.body?.cancel();
+
+  const fresh = handle(new Request("http://x/feed?rows=5", { headers: { "if-none-match": etag } }));
+  assert.equal(fresh.status, 304);
+  assert.equal(fresh.headers.get("etag"), etag);
+  // Weak comparison, per RFC 9110 13.1.2 — the opposite of If-Match above.
+  const weak = handle(
+    new Request("http://x/feed?rows=5", { headers: { "if-none-match": `W/${etag}` } }),
+  );
+  assert.equal(weak.status, 304);
+
+  const none = handle(new Request("http://x/feed?rows=5&etag=none"));
+  assert.equal(none.headers.get("etag"), null);
+  await none.body?.cancel();
+
+  const stale = handle(
+    new Request("http://x/feed?rows=5", { headers: { "if-none-match": '"gone"' } }),
+  );
+  assert.equal(stale.status, 200);
+  await stale.body?.cancel();
 });
 
 test("ranges need a known total, which only bytes= gives", async () => {

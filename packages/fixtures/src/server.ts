@@ -57,7 +57,13 @@ GET /                       this help
   etag=weak                   serve W/"..." instead of a strong tag. If-Match uses
                               strong comparison, so a weak one can never match and
                               every conditional GET gets a 412
+  etag=none                   serve no validator at all, the way plenty of origins
+                              don't. A poller can only diff such a feed by size
   status=500                  force an HTTP status, empty body
+  headStatus=405              force a status on HEAD only, leaving GET working —
+                              an origin that answers metadata with "not allowed"
+  retryAfter=1                seconds, on a forced status. 429 and 503 carry one
+                              in the wild and a scheduler spends it
 
 Same params always produce byte-identical output (except throttling/timing).
 A field's value depends only on its own name and the row index, so adding or
@@ -121,8 +127,16 @@ export function handle(req: Request): Response {
   if (url.pathname !== "/feed") return new Response("not found", { status: 404 });
 
   const q = url.searchParams;
-  const status = num(q.get("status"));
-  if (status && status >= 400) return new Response(`forced ${status}`, { status });
+  const retryAfter = q.get("retryAfter");
+  const forced = num(q.get("status"));
+  const headForced = req.method === "HEAD" ? num(q.get("headStatus")) : undefined;
+  const status = headForced ?? forced;
+  if (status && status >= 400) {
+    return new Response(`forced ${status}`, {
+      status,
+      headers: retryAfter ? { "retry-after": retryAfter } : undefined,
+    });
+  }
 
   let opts: ReturnType<typeof options>;
   let s: ReturnType<typeof serializer>;
@@ -143,16 +157,31 @@ export function handle(req: Request): Response {
     "content-type": gzObject ? "application/gzip" : s.contentType,
     "content-disposition": `inline; filename="feed.${s.ext}${gzObject ? ".gz" : ""}"`,
     "cache-control": "no-store",
-    // Same params always produce the same bytes, so this validator is honest.
-    etag: `${q.get("etag") === "weak" ? "W/" : ""}"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`,
   });
+  // Same params always produce the same bytes, so this validator is honest.
+  const etag =
+    q.get("etag") === "none"
+      ? undefined
+      : `${q.get("etag") === "weak" ? "W/" : ""}"${createHash("sha1").update(url.search).digest("base64url").slice(0, 12)}"`;
+  if (etag) headers.set("etag", etag);
 
   // Strong comparison, per RFC 9110 13.1.1: a weak tag never matches.
   const ifMatch = req.headers.get("if-match");
   if (ifMatch && ifMatch !== "*") {
-    const etag = headers.get("etag")!;
-    const matched = !etag.startsWith("W/") && ifMatch.split(",").some((t) => t.trim() === etag);
+    const matched =
+      etag !== undefined && !etag.startsWith("W/") && ifMatch.split(",").some((t) => t.trim() === etag);
     if (!matched) return new Response("etag mismatch", { status: 412 });
+  }
+
+  // If-None-Match is the opposite question, and RFC 9110 13.1.2 answers it with weak
+  // comparison: W/"x" and "x" are the same object here, unlike above.
+  const ifNoneMatch = req.headers.get("if-none-match");
+  if (etag !== undefined && ifNoneMatch) {
+    const weak = (t: string) => t.trim().replace(/^W\//, "");
+    if (ifNoneMatch === "*" || ifNoneMatch.split(",").some((t) => weak(t) === weak(etag))) {
+      // 304 carries the validator and no body, per RFC 9110 15.4.5.
+      return new Response(null, { status: 304, headers: { etag } });
+    }
   }
 
   // Range needs a known total: only `bytes` gives one without generating the whole feed.

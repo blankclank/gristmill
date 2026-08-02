@@ -54,3 +54,31 @@ export class SourceChanged extends Error {
     this.name = "SourceChanged";
   }
 }
+
+/**
+ * The source has nothing new: a conditional request the caller asked for was answered
+ * 304. Not a failure — the poller that sent the condition skips the import.
+ */
+export class NotModified extends Error {
+  constructor(uri: string) {
+    super(`not modified: ${uri}`);
+    this.name = "NotModified";
+  }
+}
+
+/**
+ * The source asked to be tried again rather than failing: 429 or 503. Its own class
+ * because a scheduler treats it as "later", and everything else as "broken".
+ */
+export class Retryable extends Error {
+  status: number;
+  /** The origin's own figure, when it named one. Absent means the caller's backoff decides. */
+  retryAfterMs?: number;
+
+  constructor(uri: string, status: number, retryAfterMs?: number) {
+    super(`${uri} -> ${status}, retry later`);
+    this.name = "Retryable";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}

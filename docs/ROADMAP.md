@@ -18,10 +18,10 @@ like progress.
 
 | Piece | State |
 |---|---|
-| `run()` pipeline, batching, metrics, issue reporting | done, 259 tests green — gzip unzips itself, `RunReport` carries the source stat, and a failed run logs how far it got |
+| `run()` pipeline, batching, metrics, issue reporting | done, 267 tests green — gzip unzips itself, `RunReport` carries the source stat, and a failed run logs how far it got |
 | CSV + XML + JSON + JSONL parsers, no deps | done — `encoding` takes any TextDecoder label, stated not sniffed |
 | `@gristmill/coerce` money/date/int/stock | done |
-| `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat, and `example:unchanged` diffs it against the last one to skip a feed that has not moved |
+| `SourceReader` over `fetch` | done — `headers` for auth/User-Agent. One round trip: `open()` returns its own stat, and `example:unchanged` diffs it against the last one to skip a feed that has not moved. A 405 to a HEAD is a ranged-GET probe rather than a dead feed, a 429 is `Retryable` with the origin's own wait, and a 304 is `NotModified` for whoever sends the condition — `example:poller` is what priced all three |
 | `SourceReader` over the filesystem | done — ranged, etag from `size:mtimeMs`, `example:file` runs on it |
 | Fixture server + generator | done |
 | Cancellation | done — `run({ signal })` cancels the body and rejects with `signal.reason`, between batches; `open()` takes no signal, so a stall before the headers still waits |
@@ -111,39 +111,68 @@ format.
 - **Gzip used to be where hard constraint 2 bent**, because `pipeThrough` read the source whether
   or not the sink was ready. Feature 7 replaced the driver; a gzipped feed now holds the same line.
 
-### 4. HTTP source, for servers in the wild — **`headers` done, the rest deferred**
+### 4. HTTP source, for servers in the wild — **done**
 
-This was planned as four things. Only one of them had a caller, and building the other three would
-have repeated the mistake recorded at the top of this file.
+This was planned as four things. Only one of them had a caller at the time, and the other three
+waited — correctly — until [`example:poller`](../examples/basic/src/poller.ts) was written and
+priced them. What that caller wanted is at the bottom of this section, and it is not quite what
+the deferral predicted.
 
-**Done:** `httpSource({ headers })`, sent on both verbs. A range or etag passed to `open()` is
+**`httpSource({ headers })`**, sent on both verbs. A range or etag passed to `open()` is
 applied after them and overrides — a static `range` header winning over the offset `open()` was
 handed would read the wrong bytes, and the test asserts it does not. `Headers` rather than a plain
 object for exactly that: `Range` and `range` are the same header, and only one of the two spellings
 would have been overridden by an object merge. That is the whole of "cannot read a feed behind a header",
 in five lines.
 
-**Deferred, and why** — each is shaped for a caller that does not exist. One since has, and it
-wanted none of the three; the paragraph under the list is what it settled:
+**The other three, and what each turned out to be** — all shaped for a caller that did not exist
+until the poller did. Every one is a *decision*, which is why none of them is retry logic:
 
-- **HEAD → ranged-GET on 405.** `open()` returns its own stat, so an import never issues a HEAD.
-  Only `stat()` does.
-- **Map 304 to "no work".** Unreachable: nothing sends `if-none-match`. `SourceRef` carries only
-  `etag`, which becomes `if-match`. The header belongs to a caller's poller, not to `run()`,
-  which is why this stays deferred rather than becoming a feature with a number.
-- **429/503 as a retryable error.** *Nothing retries.* A `RetryableError` with no retry loop is
-  `RangeUnsupported` again under a new name.
+- **HEAD → ranged-GET on 405.** `stat()` sends `bytes=0-0` when the HEAD is refused; the 206's
+  `content-range` names the whole object, so the fallback answers exactly what the HEAD would
+  have. An origin that ignores the range answers 200 and the whole feed instead, which is
+  cancelled unread. 501 takes the same path — "unimplemented" and "not allowed" are the same
+  problem from here.
+- **304 → `NotModified`**, and *nothing in this repo provokes one*. Still not reachable from
+  `ref.etag`: that field is a **guard** — *refuse if this moved*, sent as `if-match` — and a
+  conditional read asks the opposite, *skip if it has not*. Two opposite conditions cannot share
+  one field, so a caller who wants one sets `if-none-match` through `httpSource({ headers })`.
+  The class is there so that caller's 304 is not an anonymous `Error: GET <uri> -> 304`, which is
+  what every SDK doing this is complained about for. One line in `open()`, and the poller below
+  deliberately does not spend it.
+- **429/503 → `Retryable`**, carrying `Retry-After` in ms when the origin named one. *Nothing
+  retries*, and that is still true — the class exists so a scheduler can tell "ask again at 14:05"
+  from "this feed is broken", which is a decision it cannot make from a bare `Error`. Both
+  spellings of the header are honoured, since RFC 9110 10.2.3 allows delta-seconds or a date.
 
-[`example:unchanged`](../examples/basic/src/unchanged.ts) is a poller, in 48 lines of code, and
-`stat()`'s first caller. What it wanted is worth recording, because it is not what the list above
-expected: a HEAD, an etag compared against the one `RunReport` handed back, and an import that
-never starts. 304 would have saved it that HEAD and nothing else. A 405 origin would break it, and
-the ranged-GET probe is still the fix. Both stay deferred — now priced by a caller rather than
-guessed at.
+**What the caller actually wanted was one of the three, and the arithmetic is why.** The obvious
+design gives an etag-serving provider a conditional GET and everyone else a `stat()`, and it was
+built that way first. Count the requests before believing it:
 
-Build all three together with the poller that *does* need them — a scheduled one, over many feeds,
-against a fixture that can 405 a HEAD and 429 a GET. `http.ts` carries `ponytail:` comments naming
-all three.
+| | unchanged | changed | at a 5% change rate |
+|---|---|---|---|
+| conditional GET | 1 | 1 | **1.00** |
+| `stat()` first | 1 | 2 | **1.05** |
+
+**Five percent, paid for with a second shape of answer** — "unchanged" arriving as a return value
+for one provider and as a caught `NotModified` for another, in the same function. The race that
+was supposed to justify it does not: `stat()`-then-GET can import a version newer than the one it
+inspected, but 4b already records the etag of the read that landed, so the state is right and the
+import is merely early. So every feed takes one path — `stat()`, compare, import or don't — and
+which field decides is the origin's choice: a validator when it served one, size when it did not.
+
+That leaves the probe carrying more weight, not less: **every** poll goes through `stat()` now, so
+an origin that 405s a HEAD would break every feed it serves rather than one path of two.
+
+The fixture grew the three params that make an unhelpful origin reproducible: `headStatus=405`
+(verb-conditional, so the GET still works), `etag=none`, and `retryAfter=N` on a forced status.
+It also answers `if-none-match` with a 304 now, under weak comparison per RFC 9110 13.1.2 — the
+opposite rule to the `if-match` it already implemented.
+
+**What stays deferred: the retry itself.** The poller defers a rate-limited feed to the second the
+origin named and moves on to the others; nothing sleeps inside the library, and no attempt is
+counted. A backoff policy is the scheduler's, and this is the third feature in a row where the
+library's whole job turned out to be telling two answers apart.
 
 ### 4b. `RunReport` carries the source stat — **done**
 
@@ -470,5 +499,9 @@ three benches nobody had run. **A deferral that carries no measurement is a gues
 it** — which cuts every way, since the same feature then claimed a flat RSS line for a day, and
 nearly deferred its own fix a second time as "the expensive option" without pricing it.
 
-Nothing else on this page moves before somebody asks — the rest of feature 4 lands with
-whichever caller wants a poller, and the ranges nothing calls stay uncalled until something does.
+Feature 4's remainder has since landed too, and it landed the way this file keeps asking for:
+a caller first, and then only what that caller spent. Written as three deferred items it read like
+retry infrastructure; written against a poller it was three answers told apart from failures. Two
+of them the poller spends on every cycle. The third it deliberately does not — a conditional GET
+saves 5% of requests and costs a second shape of answer, which is the one arithmetic nobody had
+done. The ranges nothing calls stay uncalled until something does.

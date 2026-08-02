@@ -18,6 +18,7 @@
     "example:file": "node examples/basic/src/file.ts",
     "example:sqlite": "node examples/basic/src/sqlite.ts",
     "example:unchanged": "node examples/basic/src/unchanged.ts",
+    "example:poller": "node examples/basic/src/poller.ts",
     "example:queue": "node examples/queue/src/queue.ts",
     "example:merchant": "node examples/merchant/src/googlemerchant-xml.ts",
     "queue:up": "docker compose -f examples/queue/compose.yml up -d --wait",

@@ -68,7 +68,7 @@ decision *above* `run()`. There was never one pipeline reaching up to a queue. T
 and a caller-owned resolver deciding what to feed it.
 
 What survives is one interface — the only one in `core/ports.ts`, which otherwise holds just its
-ref and stat types and the three errors it can raise:
+ref and stat types and the five errors it can raise:
 
 ```ts
 // Where the bytes live. `acceptsRanges` says whether a partial read is possible.
@@ -92,6 +92,37 @@ from offset zero — that silent case is the one that duplicates rows.
 the GET's own headers already said, and the etag it pinned onto a read issued microseconds later
 guarded a window nothing can go wrong in. The pin that matters is `ref.etag` from a previous read,
 and `open` takes it directly.
+
+### The other three answers are a scheduler's, not a run's
+
+A poller over many providers gets answers a single well-behaved feed never gives. One is an error
+class, one stopped being an error, and one exists only so that it is never anonymous:
+
+- **`Retryable`**, for 429 and 503, carrying the origin's own `Retry-After` when it named one.
+  Nothing in the library retries, and that is still true — but a bare `Error` gave a scheduler no
+  way to tell "ask again in a minute" from "this feed is broken", which is the whole decision.
+  A failure of the attempt, so it travels the way failures do.
+- **A HEAD that 405s** is not an error at all any more: `stat()` falls back to a `bytes=0-0` GET,
+  whose 206 carries the same size and etag in `content-range`. An origin that ignores the range
+  answers 200 and a whole body, which is cancelled unread. 501 takes the same path.
+- **`NotModified`**, for a 304, which nothing in this repo provokes. `ref.etag` cannot reach it:
+  that field is a *guard* — "refuse if this moved", sent as `if-match` — and a conditional read
+  asks the opposite, "skip if it hasn't". A caller who wants one sets `if-none-match` through
+  `httpSource({ headers })`. The class exists because that caller's 304 would otherwise arrive as
+  `Error: GET <uri> -> 304`, which is the failure mode every SDK doing this gets complaints about.
+  Naming it costs eight lines; the alternative is an anonymous throw.
+
+**The poller does not use it, and that is the finding.** A conditional GET costs one request
+whether or not the feed moved, and `stat()` first costs one when it hasn't and two when it has —
+1.00 against 1.05 at a 5% change rate. What the second shape buys is 5% of requests; what it costs
+is that "unchanged" arrives two different ways in one function. The race it closes is benign as
+well: `run()` reports the etag of the read that landed, so importing a version newer than `stat()`
+saw records the version imported.
+
+So [`examples/basic/src/poller.ts`](examples/basic/src/poller.ts) gives every feed one path —
+`stat()`, compare, import or don't — and which field decides is the origin's choice rather than a
+setting: a validator when it served one, size when it did not. `catch` is left for `Retryable`,
+which is the only one of the three that is actually a failure.
 
 ### What a caller still has to get right
 

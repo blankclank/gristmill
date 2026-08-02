@@ -4,8 +4,8 @@ import { exponentOf, symbolOf } from "@gristmill/coerce";
 
 export type Row = Record<string, string>;
 
-/** Derived once per row, so `currency` agrees with `countryCode`. */
-export type RowCtx = {
+/** Derived once per row, so `currency` agrees with `countryCode`. Internal to the generator. */
+type RowCtx = {
   index: number;
   /** Product identity, shared so brand, sku, title and description agree. */
   brand: string;
