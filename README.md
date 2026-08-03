@@ -10,9 +10,11 @@ That holds for a gzipped feed too, and it took `node:zlib` to make it: 1.6 GB co
 512 MB — on Node 24, which is where that was measured and where it is still true. Node 26 fixed the
 web wrapper and the import stayed. [DESIGN.md](DESIGN.md) has both measurements.
 
-Node 26, pnpm, and no build step: Node strips the types, so every package's `exports` points
-straight at `src/`. Every source and I/O call sits behind a port, and `@gristmill/core` reaches for
-`node:` exactly once — `zlib`, in `decompress.ts`, for the reason above.
+Node 26, pnpm, and no build step *here*: Node strips the types, so every package's `exports` points
+straight at `src/`. It refuses to strip them under a consumer's `node_modules`, so shipping the
+packages anywhere else does take a build — *Installing it elsewhere* is the whole of it. Every source
+and I/O call sits behind a port, and `@gristmill/core` reaches for `node:` exactly once — `zlib`, in
+`decompress.ts`, for the reason above.
 
 [DESIGN.md](DESIGN.md) — why everything is the way it is, what was measured, and what is next.
 
@@ -48,6 +50,8 @@ stripping without a flag.
 pnpm install
 pnpm test                 # node --test, no framework
 pnpm typecheck
+pnpm build                # emit packages/*/dist — only needed to install this somewhere else
+pnpm tarballs             # build, then one .tgz per shippable package into artifacts/
 pnpm example:csv          # fetch a generated feed, parse it, print counts
 pnpm example:xml          # the same schema and sink, fed by nested XML
 pnpm example:json         # the same again, from a wrapped JSON array — `path` names the key
@@ -68,6 +72,33 @@ pnpm bench:parsers json   # one format only — both benches take csv, xml, json
 pnpm bench:decompress     # does a gzipped source hold the line? three drivers, three chunk sizes
 pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahead behind it
 ```
+
+## Installing it elsewhere
+
+Node strips types from source but never from a consumer's `node_modules` —
+`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, with no flag to turn it off. So the five shippable
+packages carry a `publishConfig` that repoints `exports` at `dist/`, and `pnpm tarballs` emits them:
+
+```sh
+pnpm tarballs             # artifacts/gristmill-{core,coerce,parsers,sources,fixtures}-0.1.0.tgz
+```
+
+Cross-package `workspace:*` becomes a real version at pack time, so a consumer taking the tarballs
+directly has to pin all five — the transitive ones too:
+
+```jsonc
+{
+  "dependencies": { "@gristmill/core": "file:./vendor/gristmill-core-0.1.0.tgz", "…": "…" },
+  "overrides":    { "@gristmill/core": "file:./vendor/gristmill-core-0.1.0.tgz", "…": "…" }
+}
+```
+
+Through a registry there is no `overrides` and no vendoring: flip `private` to `false` on the five,
+set `publishConfig.registry`, and `pnpm publish -r`. Either way the consumer needs Node >= 26 and
+nothing else — no tsconfig flags, and `skipLibCheck` can stay off.
+
+`src/` ships beside `dist/` so the declaration and source maps resolve; `exports` still admits only
+`dist/`.
 
 ## Fixture server
 

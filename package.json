@@ -9,6 +9,9 @@
   "scripts": {
     "test": "node --test",
     "typecheck": "tsc --build",
+    "build": "pnpm -r run build",
+    "tarballs": "pnpm build && rm -rf artifacts && mkdir -p artifacts && for p in core coerce parsers sources fixtures; do (cd packages/$p && pnpm pack --pack-destination ../../artifacts); done",
+    "clean": "rm -rf packages/*/dist",
     "fixtures": "node packages/fixtures/src/server.ts",
     "kill": "pnpm dlx kill-port",
     "example:csv": "node examples/basic/src/csv.ts",

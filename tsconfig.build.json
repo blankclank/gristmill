@@ -1,0 +1,14 @@
+{
+  // Emit settings shared by every shippable package. Node strips types from source in this repo,
+  // but never inside a consumer's node_modules — ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING is
+  // unconditional, so anything installed has to arrive as JavaScript.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    // The source imports "./money.ts"; the emit has to say "./money.js".
+    "rewriteRelativeImportExtensions": true
+  }
+}

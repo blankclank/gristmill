@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 /** Take it with `using` — disposal kills the child. */
 export async function startFixture(): Promise<{ origin: string } & Disposable> {
-  const server = fileURLToPath(import.meta.resolve("./server.ts"));
+  // Source in this repo, dist in an install: the sibling carries this file's own extension.
+  const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+  const server = fileURLToPath(import.meta.resolve(`./server${ext}`));
 
   const proc = spawn(process.execPath, [server], {
     env: { ...process.env, PORT: "0" },

@@ -9,7 +9,10 @@ long-running worker can be built on, that reads a feed off HTTP or disk and grin
 normalised store. It imports the feed; it is not the worker. *Where the library stops* draws that
 line and says why it moved.
 
-**Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step.
+**Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step in
+this repo. There is one to leave it: type stripping is refused under a consumer's `node_modules`
+unconditionally, so the shippable packages emit `dist/` and a `publishConfig` points `exports` at it.
+Development never touches either.
 Every source and I/O call sits behind a port, and `@gristmill/core` shipped no `node:` import at
 all until one measurement bought the exception: `node:zlib`, in `decompress.ts`, because on Node 24
 the web `DecompressionStream` cost 4x the memory ceiling on a gzipped feed. Node 26 has since fixed
