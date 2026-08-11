@@ -182,7 +182,7 @@ counts it had reached — and the example needs no catch at all. An import that 
 - [src/lib/normalize.ts](src/lib/normalize.ts) — reading a row
 - [src/lib/product.ts](src/lib/product.ts) — judging one
 - [src/lib/publisher.ts](src/lib/publisher.ts) — the sink
-- [src/lib/normalize.test.ts](src/lib/normalize.test.ts) — the row-reading rules, no docker
+- [src/lib/normalize.spec.ts](src/lib/normalize.spec.ts) — the row-reading rules, no docker
   needed
 
 ## What it does not do

@@ -7,12 +7,12 @@
 // Pass 2 writes nothing: the row hash matches, so the upsert's WHERE clause rejects it.
 
 import { rmSync } from "node:fs";
-import { createLogger, run } from "@gristmill/core";
-import { httpSource } from "@gristmill/sources";
-import { csvRows } from "@gristmill/parsers";
-import { startFixture } from "@gristmill/fixtures/spawn";
-import { csvProduct, productSchema } from "./lib/product.ts";
+import { createLogger, run } from "gristmill";
+import { startFixture } from "gristmill/fixtures/spawn";
+import { csvRows } from "gristmill/parsers";
+import { httpSource } from "gristmill/sources";
 import { csvFeed, scratch } from "./lib/fixture.ts";
+import { csvProduct, productSchema } from "./lib/product.ts";
 import { openStore } from "./lib/store.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);
@@ -29,33 +29,38 @@ using store = openStore(DB);
 const log = createLogger();
 
 async function pass(label: string) {
-  let changed = 0;
+	let changed = 0;
 
-  await run({
-    source: httpSource(),
-    ref: { uri: feed },
-    batchSize: BATCH_SIZE,
-    logger: log,
+	await run({
+		source: httpSource(),
+		ref: { uri: feed },
+		batchSize: BATCH_SIZE,
+		logger: log,
 
-    parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
-    normalize: csvProduct,
-    schema: productSchema,
+		parse: (bytes, { count }) =>
+			csvRows(bytes, { onSkip: () => count("unparseable") }),
+		normalize: csvProduct,
+		schema: productSchema,
 
-    // One transaction per batch, and where the backpressure comes from.
-    sink(batch) {
-      changed += store.upsert(batch);
-    },
-  });
+		// One transaction per batch, and where the backpressure comes from.
+		sink(batch) {
+			changed += store.upsert(batch);
+		},
+	});
 
-  log.info("pass", { label, written: changed, inTable: store.count() });
-  return changed;
+	log.info("pass", { label, written: changed, inTable: store.count() });
+	return changed;
 }
 
 await pass("pass 1");
 const rewritten = await pass("pass 2");
 
 if (rewritten === 0) {
-  log.info("re-import wrote nothing — the feed was unchanged, so the store was too");
+	log.info(
+		"re-import wrote nothing — the feed was unchanged, so the store was too",
+	);
 } else {
-  log.error("rows rewritten on an unchanged feed — the hash is not stable", { rewritten });
+	log.error("rows rewritten on an unchanged feed — the hash is not stable", {
+		rewritten,
+	});
 }

@@ -6,22 +6,23 @@ import type { productSchema } from "./product.ts";
 type Product = z.output<typeof productSchema>;
 
 export type Store = Disposable & {
-  /** One transaction. Returns rows inserted or actually changed. */
-  upsert(batch: Product[]): number;
-  count(): number;
-  close(): void;
+	/** One transaction. Returns rows inserted or actually changed. */
+	upsert(batch: Product[]): number;
+	count(): number;
+	close(): void;
 };
 
-const rowHash = (s: string): string => createHash("sha256").update(s).digest("base64");
+const rowHash = (s: string): string =>
+	createHash("sha256").update(s).digest("base64");
 
 export function openStore(path: string): Store {
-  const db = new DatabaseSync(path);
+	const db = new DatabaseSync(path);
 
-  // The bulk-load pair: a re-runnable import does not need FULL's power-loss durability.
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = NORMAL");
+	// The bulk-load pair: a re-runnable import does not need FULL's power-loss durability.
+	db.exec("PRAGMA journal_mode = WAL");
+	db.exec("PRAGMA synchronous = NORMAL");
 
-  db.exec(`
+	db.exec(`
     CREATE TABLE IF NOT EXISTS products (
       id           TEXT PRIMARY KEY,
       title        TEXT    NOT NULL,
@@ -35,8 +36,8 @@ export function openStore(path: string): Store {
     )
   `);
 
-  /** Idempotency is the WHERE clause: an unchanged row fails the predicate, so nothing is written. */
-  const upsertOne = db.prepare(`
+	/** Idempotency is the WHERE clause: an unchanged row fails the predicate, so nothing is written. */
+	const upsertOne = db.prepare(`
     INSERT INTO products (id, title, price_minor, currency, stock, availability, updated_at, images, hash)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
@@ -46,44 +47,52 @@ export function openStore(path: string): Store {
     WHERE products.hash <> excluded.hash
   `);
 
-  const counter = db.prepare("SELECT count(*) AS n FROM products");
+	const counter = db.prepare("SELECT count(*) AS n FROM products");
 
-  const begin = db.prepare("BEGIN");
-  const commit = db.prepare("COMMIT");
-  const rollback = db.prepare("ROLLBACK");
+	const begin = db.prepare("BEGIN");
+	const commit = db.prepare("COMMIT");
+	const rollback = db.prepare("ROLLBACK");
 
-  const upsert = (batch: Product[]): number => {
-    begin.run();
-    try {
-      let changed = 0;
-      for (const p of batch) {
-        const images = JSON.stringify(p.images);
-        // Exactly the written columns, in write order. NUL-separated: a title can contain a space.
-        const hash = rowHash(
-          `${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
-            `${p.availability}\0${p.updatedAt}\0${images}`,
-        );
-        changed += Number(
-          upsertOne.run(
-            p.id, p.title, p.priceMinor, p.currency, p.stock, p.availability, p.updatedAt, images, hash,
-          ).changes,
-        );
-      }
-      commit.run();
-      return changed;
-    } catch (e) {
-      try {
-        rollback.run();
-      } catch {}
-      throw e;
-    }
-  };
+	const upsert = (batch: Product[]): number => {
+		begin.run();
+		try {
+			let changed = 0;
+			for (const p of batch) {
+				const images = JSON.stringify(p.images);
+				// Exactly the written columns, in write order. NUL-separated: a title can contain a space.
+				const hash = rowHash(
+					`${p.title}\0${p.priceMinor}\0${p.currency}\0${p.stock}\0` +
+						`${p.availability}\0${p.updatedAt}\0${images}`,
+				);
+				changed += Number(
+					upsertOne.run(
+						p.id,
+						p.title,
+						p.priceMinor,
+						p.currency,
+						p.stock,
+						p.availability,
+						p.updatedAt,
+						images,
+						hash,
+					).changes,
+				);
+			}
+			commit.run();
+			return changed;
+		} catch (e) {
+			try {
+				rollback.run();
+			} catch {}
+			throw e;
+		}
+	};
 
-  const close = () => db.close();
-  return {
-    upsert,
-    count: () => Number((counter.get() as { n: number }).n),
-    close,
-    [Symbol.dispose]: close,
-  };
+	const close = () => db.close();
+	return {
+		upsert,
+		count: () => Number((counter.get() as { n: number }).n),
+		close,
+		[Symbol.dispose]: close,
+	};
 }

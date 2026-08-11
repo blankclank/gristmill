@@ -9,12 +9,12 @@
 // answered. `RunReport.source` is what makes it possible; the etag rides back with the body, so
 // pinning it costs no extra request.
 
-import { createLogger, run } from "@gristmill/core";
-import { httpSource } from "@gristmill/sources";
-import { csvRows } from "@gristmill/parsers";
-import { startFixture } from "@gristmill/fixtures/spawn";
-import { csvProduct, productSchema } from "./lib/product.ts";
+import { createLogger, run } from "gristmill";
+import { startFixture } from "gristmill/fixtures/spawn";
+import { csvRows } from "gristmill/parsers";
+import { httpSource } from "gristmill/sources";
 import { csvFeed } from "./lib/fixture.ts";
+import { csvProduct, productSchema } from "./lib/product.ts";
 
 const ROWS = Number(process.env.ROWS ?? 250_000);
 
@@ -28,36 +28,37 @@ let lastEtag: string | undefined;
 let wire = 0;
 
 async function poll(label: string, uri: string) {
-  const stat = await source.stat({ uri });
+	const stat = await source.stat({ uri });
 
-  // Both halves of the guard matter: an origin that serves no etag leaves this undefined on
-  // every poll, and `undefined === undefined` would skip every import after the first.
-  if (stat.etag !== undefined && stat.etag === lastEtag) {
-    log.info("unchanged — no import, 0 bytes", { label, etag: stat.etag });
-    return false;
-  }
+	// Both halves of the guard matter: an origin that serves no etag leaves this undefined on
+	// every poll, and `undefined === undefined` would skip every import after the first.
+	if (stat.etag !== undefined && stat.etag === lastEtag) {
+		log.info("unchanged — no import, 0 bytes", { label, etag: stat.etag });
+		return false;
+	}
 
-  let kept = 0;
-  const report = await run({
-    source,
-    ref: { uri },
-    logger: log,
+	let kept = 0;
+	const report = await run({
+		source,
+		ref: { uri },
+		logger: log,
 
-    parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
-    normalize: csvProduct,
-    schema: productSchema,
+		parse: (bytes, { count }) =>
+			csvRows(bytes, { onSkip: () => count("unparseable") }),
+		normalize: csvProduct,
+		schema: productSchema,
 
-    sink(batch) {
-      kept += batch.length; // stands in for upsertBatch
-    },
-  });
+		sink(batch) {
+			kept += batch.length; // stands in for upsertBatch
+		},
+	});
 
-  // From the GET's own response, not a second HEAD — and from the read that actually landed,
-  // so a feed that changed between the stat and the open pins the version this imported.
-  lastEtag = report.source.etag;
-  wire += report.bytes;
-  log.info("imported", { label, etag: report.source.etag, kept });
-  return true;
+	// From the GET's own response, not a second HEAD — and from the read that actually landed,
+	// so a feed that changed between the stat and the open pins the version this imported.
+	lastEtag = report.source.etag;
+	wire += report.bytes;
+	log.info("imported", { label, etag: report.source.etag, kept });
+	return true;
 }
 
 await poll("cold", feed);
@@ -67,9 +68,14 @@ const repolled = await poll("repoll", feed);
 const changed = await poll("changed", `${feed}&seed=2`);
 
 if (!repolled && changed) {
-  log.info("two feed versions across three polls — the unchanged one cost a HEAD", {
-    wireMb: +(wire / 1e6).toFixed(1),
-  });
+	log.info(
+		"two feed versions across three polls — the unchanged one cost a HEAD",
+		{
+			wireMb: +(wire / 1e6).toFixed(1),
+		},
+	);
 } else {
-  log.error("the guard is wrong: it skipped a changed feed or re-read an unchanged one");
+	log.error(
+		"the guard is wrong: it skipped a changed feed or re-read an unchanged one",
+	);
 }

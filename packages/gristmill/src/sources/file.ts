@@ -1,0 +1,53 @@
+import { createReadStream } from "node:fs";
+import { stat as fileStat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import {
+	SourceChanged,
+	type SourceOpen,
+	type SourceReader,
+	type SourceStat,
+} from "../index.ts";
+
+const pathOf = (uri: string) =>
+	uri.startsWith("file:") ? fileURLToPath(uri) : uri;
+
+async function statOf(path: string): Promise<SourceStat & { size: number }> {
+	const s = await fileStat(path);
+	// fs.stat is happy with a directory; createReadStream only complains mid-run.
+	if (!s.isFile()) throw new Error(`not a file: ${path}`);
+	// A synthetic etag: without one SourceChanged can never fire.
+	return { size: s.size, etag: `${s.size}:${s.mtimeMs}`, acceptsRanges: true };
+}
+
+/**
+ * No RangeUnsupported: a file always has ranges.
+ *
+ * ponytail: no directory or glob handling. One path, one feed.
+ */
+export function fileSource(): SourceReader {
+	return {
+		stat: (ref) => statOf(pathOf(ref.uri)),
+
+		async open(ref, range): Promise<SourceOpen> {
+			const path = pathOf(ref.uri);
+			const stat = await statOf(path);
+
+			if (ref.etag !== undefined && ref.etag !== stat.etag)
+				throw new SourceChanged(ref.uri);
+			// createReadStream answers this with an empty stream, indistinguishable from a finished feed.
+			if (range && range.start >= stat.size) {
+				throw new Error(
+					`range starts past the end of ${ref.uri}: ${range.start} >= ${stat.size}`,
+				);
+			}
+
+			// `end` is inclusive here and in an HTTP Range header, so both adapters agree.
+			const node = createReadStream(
+				path,
+				range && { start: range.start, end: range.end },
+			);
+			return { stream: Readable.toWeb(node), stat };
+		},
+	};
+}

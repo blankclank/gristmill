@@ -1,0 +1,166 @@
+import {
+	isKind,
+	KINDS,
+	type Kind,
+	type Row,
+	rng,
+	rowCtx,
+	saltOf,
+} from "./fields.ts";
+
+/** Reachable as `Schema[number]`; the package publishes `Schema`, not its element. */
+type Field = {
+	/** Column header / tag name. Defaults to the kind name. Dotted names nest. */
+	name: string;
+	kind: Kind;
+	/** Set by `kind[n]`: the field emits n values instead of one. */
+	count?: number;
+	/** Salted by name, so a field's rng never depends on its position in the list. */
+	columns: { name: string; salt: number }[];
+};
+
+export type Schema = Field[];
+
+/** Names must survive being a CSV header and an XML tag. */
+const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+export const isName = (s: string): boolean => NAME_RE.test(s);
+
+/** `nest` indexes a plain object, so `?fields=__proto__.x:id` would poison every row. */
+const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
+
+/** `additionalImage[3]`. Bounded because the count arrives in a URL. */
+const COUNT_RE = /^(.*)\[(\d+)\]$/;
+const MAX_COUNT = 100;
+
+/** Entry syntax: `[name ":"] kind [ "[" count "]" ]`. A dotted name nests in JSON and XML, literal in CSV. */
+export function parseFields(spec: string): Schema {
+	const fields = spec
+		.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean)
+		.map((entry): Field => {
+			const parts = entry.split(":");
+			if (parts.length > 2)
+				throw new Error(`expected [name:]kind, got: ${entry}`);
+			const [a, b] = parts;
+			let kind = (b ?? a)!.trim();
+
+			let count: number | undefined;
+			const counted = COUNT_RE.exec(kind);
+			if (counted) {
+				kind = counted[1]!;
+				count = Number(counted[2]);
+				if (count < 1 || count > MAX_COUNT) {
+					throw new Error(`count must be 1..${MAX_COUNT}, got: ${counted[2]}`);
+				}
+			}
+			const name = b ? a!.trim() : kind; // `kind` is already trimmed
+
+			if (!isKind(kind)) throw new Error(`unknown field kind: ${kind}`);
+			if (!NAME_RE.test(name)) throw new Error(`invalid field name: ${name}`);
+			for (const segment of name.split(".")) {
+				if (RESERVED.has(segment))
+					throw new Error(`reserved field name: ${segment}`);
+			}
+
+			const columns =
+				count === undefined
+					? [{ name, salt: saltOf(name) }]
+					: Array.from({ length: count }, (_, i) => ({
+							name: `${name}_${i}`, // CSV has no repetition
+							salt: saltOf(`${name}_${i}`),
+						}));
+			return { name, kind, ...(count === undefined ? {} : { count }), columns };
+		});
+
+	if (!fields.length) throw new Error("fields is empty");
+	// On the flat columns: `img:additionalImage[3]` and `img_0:id` both emit `img_0`.
+	const names = columnsOf(fields);
+	const dupes = names.filter((n, i, all) => all.indexOf(n) !== i);
+	if (dupes.length) throw new Error(`duplicate field name: ${dupes[0]}`);
+
+	// `nest` cannot make `shipping` a string and an object at once.
+	const paths = new Set(fields.map((f) => f.name));
+	for (const f of fields) {
+		const path = f.name.split(".");
+		for (let i = 1; i < path.length; i++) {
+			const prefix = path.slice(0, i).join(".");
+			if (paths.has(prefix)) {
+				throw new Error(`field name ${prefix} is also a group in ${f.name}`);
+			}
+		}
+	}
+	return fields;
+}
+
+/** Flat column names, in order. A repeat becomes `name_0..n-1`. */
+export const columnsOf = (schema: Schema): string[] =>
+	schema.flatMap((f) => f.columns.map((c) => c.name));
+
+export type Nested = { [key: string]: string | string[] | Nested };
+
+/** Driven off the schema, not the row's keys, so a dot inside a value stays a dot. */
+export function nest(schema: Schema, row: Row): Nested {
+	const out: Nested = {};
+	for (const f of schema) {
+		const value =
+			f.count === undefined
+				? (row[f.columns[0]!.name] ?? "")
+				: f.columns.map((c) => row[c.name] ?? "");
+
+		const path = f.name.split(".");
+		const leaf = path.pop()!;
+		let at = out;
+		for (const step of path) {
+			const next = at[step];
+			// Sibling fields sharing a prefix land in the same object.
+			at =
+				typeof next === "object" && !Array.isArray(next)
+					? next
+					: (at[step] = {});
+		}
+		at[leaf] = value;
+	}
+	return out;
+}
+
+export const PRESETS = {
+	/** A general merchant feed, and what a request without `fields` gets. */
+	catalogue:
+		"id,sku,title,description,brand,category,price:priceLocale,currency,stock,ean,url:link,image:imageLink,updatedAt",
+	/** GMC's core set: the two shapes a flat feed can't express, nested and repeated. */
+	gmc:
+		"id,title,description,link,image_link:imageLink,additional_image_link:additionalImage[3]," +
+		"availability,price:priceIso,brand,gtin,mpn,condition,item_group_id:itemGroupId," +
+		"shipping.country:countryCode,shipping.price:priceIso",
+	minimal: "id,title,price:priceDot",
+	/** Every price rendering side by side — what coerce.ts gets measured on. */
+	prices:
+		"id,countryCode,currency,dot:priceDot,comma:priceComma,spaced:priceSpaced,iso:priceIso,pre:priceSymbolPre,post:priceSymbolPost,cents:priceCents,messy:priceMessy",
+} as const;
+
+type PresetName = keyof typeof PRESETS;
+/** `hasOwn`, not `in`: `constructor` is on the prototype and is not a preset. */
+export const isPreset = (s: string): s is PresetName =>
+	Object.hasOwn(PRESETS, s);
+
+export const defaultSchema = (): Schema => parseFields(PRESETS.catalogue);
+
+/** Each field draws from its own salted stream, so adding one never shifts another's value. */
+export function makeRow(
+	schema: Schema,
+	index: number,
+	seed: number,
+	defective = false,
+): Row {
+	const ctx = rowCtx(index, seed);
+	const row: Row = {};
+	for (const f of schema) {
+		const def = KINDS[f.kind];
+		for (const col of f.columns) {
+			const rand = rng(col.salt ^ Math.imul(index, 0x85ebca6b) ^ seed);
+			row[col.name] = (defective ? def.bad : def.gen)({ ctx, rand });
+		}
+	}
+	return row;
+}

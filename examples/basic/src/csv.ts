@@ -7,12 +7,12 @@
 //
 // Edit the constants; no CLI on purpose.
 
-import { createLogger, run } from "@gristmill/core";
-import { httpSource } from "@gristmill/sources";
-import { csvRows } from "@gristmill/parsers";
-import { startFixture } from "@gristmill/fixtures/spawn";
-import { csvProduct, productSchema, summarize } from "./lib/product.ts";
+import { createLogger, run } from "gristmill";
+import { startFixture } from "gristmill/fixtures/spawn";
+import { csvRows } from "gristmill/parsers";
+import { httpSource } from "gristmill/sources";
 import { csvFeed } from "./lib/fixture.ts";
+import { csvProduct, productSchema, summarize } from "./lib/product.ts";
 
 const ROWS = 1_000_000;
 const BATCH_SIZE = 1000;
@@ -25,18 +25,19 @@ const log = createLogger();
 let kept = 0;
 
 const report = await run({
-  source: httpSource(),
-  ref: { uri: csvFeed(fixture.origin, ROWS) },
-  batchSize: BATCH_SIZE,
-  logger: log,
+	source: httpSource(),
+	ref: { uri: csvFeed(fixture.origin, ROWS) },
+	batchSize: BATCH_SIZE,
+	logger: log,
 
-  parse: (bytes, { count }) => csvRows(bytes, { onSkip: () => count("unparseable") }),
-  normalize: csvProduct,
-  schema: productSchema,
+	parse: (bytes, { count }) =>
+		csvRows(bytes, { onSkip: () => count("unparseable") }),
+	normalize: csvProduct,
+	schema: productSchema,
 
-  sink(batch) {
-    kept += batch.length; // stands in for upsertBatch
-  },
+	sink(batch) {
+		kept += batch.length; // stands in for upsertBatch
+	},
 });
 
 summarize(log, report, kept);

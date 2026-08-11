@@ -11,9 +11,11 @@ line and says why it moved.
 
 **Runs on Node 26, from TypeScript source.** Node strips the types, so there is no build step in
 this repo. There is one to leave it: type stripping is refused under a consumer's `node_modules`
-unconditionally, so the shippable packages emit `dist/` and a `publishConfig` points `exports` at it.
-Development never touches either.
-Every source and I/O call sits behind a port, and `@gristmill/core` shipped no `node:` import at
+unconditionally, so the package emits `dist/` through tsdown and a `publishConfig` points `exports`
+at it. Development never touches either. It ships as one package with five subpaths rather than five
+packages — they were always released together, and a consumer taking the pipeline and one parser
+should install one thing.
+Every source and I/O call sits behind a port, and the package shipped no `node:` import at
 all until one measurement bought the exception: `node:zlib`, in `decompress.ts`, because on Node 24
 the web `DecompressionStream` cost 4x the memory ceiling on a gzipped feed. Node 26 has since fixed
 that, and the import stayed — *Bounded memory needs a source that can be slowed down* has the sweep
@@ -65,7 +67,7 @@ roadmap features to implement them against Redis, Kafka and SSE. All of it is go
   progress for months while being an untested guess about someone else's architecture.
 
 The one thing worth keeping from that material is the observation that killed it. Map a plausible
-job envelope against what [`run()`](packages/core/src/pipeline.ts) actually accepts and almost
+job envelope against what [`run()`](packages/gristmill/src/pipeline.ts) actually accepts and almost
 nothing survives the trip: a `uri` and an `etag` become a `SourceRef`, and every other field — the
 job id, the format, the tenant, the attempt count — is consumed by a registry lookup or a policy
 decision *above* `run()`. There was never one pipeline reaching up to a queue. There was a grinder,
@@ -159,12 +161,13 @@ takes is a function:
 | `sink` | `(batch, ctx) => void \| Promise<void>` | one function per destination |
 | `logger` | `Logger` | an interface, but the caller's, and `noopLogger` is the whole of the default |
 
-Two `SourceReader` adapters are built — [http over global `fetch`](packages/sources/src/http.ts),
+Two `SourceReader` adapters are built — [http over global `fetch`](packages/gristmill/src/sources/http.ts),
 74 lines because undici's queue is already bounded, and [file over
-`Readable.toWeb(createReadStream(p))`](packages/sources/src/file.ts), where ranges come free. Both
-live in `@gristmill/sources`, because the split that matters is dependency weight rather than
+`Readable.toWeb(createReadStream(p))`](packages/gristmill/src/sources/file.ts), where ranges come free. Both
+live in `gristmill/sources`, because the split that matters is dependency weight rather than
 adapter count: neither has a dependency, and `fetch` and `node:fs` are both already there. An
-adapter that drags a real SDK in would get its own package.
+adapter that drags a real SDK in would get its own surface, and a dependency the other four
+never pay for.
 
 Everything crossing the `SourceReader` boundary is a **Web Stream**, so that seam is free.
 
@@ -177,7 +180,7 @@ interface, and no opinion from this package about which client you use to reach 
 
 **The logger is the one seam a caller replaces wholesale, so library code never writes to
 `console`** — every line this package emits goes through the injected `Logger`, and the only
-`console` in it is the default sink inside [`createLogger`](packages/core/src/logger.ts). Bare
+`console` in it is the default sink inside [`createLogger`](packages/gristmill/src/logger.ts). Bare
 `console` belongs to standalone scripts: the benches, which print tables rather than log records,
 and the fixture server's banner.
 
@@ -425,7 +428,7 @@ throughput barely shows it, because garbage that dies immediately is cheap to co
 up as peak RSS climbing with feed length while the live heap stayed flat.
 
 So XML is ours too, on the same strategy as CSV: jump to the next `<` with `indexOf`, slice
-between, and walk character by character only inside a tag. `@gristmill/parsers` has no
+between, and walk character by character only inside a tag. `gristmill/parsers` has no
 dependencies. Where the allocations went:
 
 - Close tags compare in place against the name the start tag interned, so unwinding an element
@@ -540,7 +543,7 @@ outlived it: a `SourceReader` cannot fix bytes arriving faster than anyone asked
 no read could have happened during a batch whether or not read demand propagates. A sink that never
 awaits cannot demonstrate a pipeline that waits for its sink.
 
-The evidence is two things. `pipeline.test.ts` asserts the property directly — an awaiting sink and
+The evidence is two things. `pipeline.spec.ts` asserts the property directly — an awaiting sink and
 a source that counts what has been pulled out of it, with read-ahead bounded to the one chunk each
 `counted` and the parse pipes hold. [`examples/queue`](examples/queue) is the caller behind it: a
 JetStream publish per product, so the sink is 85% of the run, and peak RSS is 396 / 395 / 396 MB
@@ -606,7 +609,7 @@ table quietly kept — and because the next person to price this should re-measu
 the sweep above.
 
 **And with that backpressure in place, the second adapter had no reason to exist.**
-`@gristmill/adapter-node` was 185 lines over `node:http` that paused the `Readable` when
+An `adapter-node` surface would have been 185 lines over `node:http` that paused the `Readable` when
 `desiredSize` went non-positive, with hand-rolled redirects, a headers-only timeout, and gzip
 inflated on the far side of the pause. It was deleted, because plain `fetch` already holds the
 line. `bench:memory` sweeps 50 / 100 / 200 MB; this run extended it to 800 MB and added a
@@ -820,7 +823,7 @@ In rough dependency order. Each is a phase, not a sprint.
    pipeline works, not careful measurements. The rankings held; the numbers deserve better.
 2. ~~**Drive `DecompressionStream` by hand**~~ — done, and it was 35 lines rather than the project
    an earlier deadlocked attempt suggested. A gzipped feed now backpressures like a plain one;
-   `bench:decompress` measures it and `pipeline.test.ts` pins it.
+   `bench:decompress` measures it and `pipeline.spec.ts` pins it.
 3. ~~**The gzip path's footprint**~~ — done, and it was `node:zlib` rather than the rewrite it was
    written up as. What driving the inflater by hand did *not* fix: linear in feed length at ~0.22 MB
    per MB, OOM-killing a container the same feed uncompressed finished in 96 MB. Pricing the two
@@ -830,7 +833,7 @@ In rough dependency order. Each is a phase, not a sprint.
 4. ~~**JSONL parser**~~ — built, and still with no feed that sends one. Built anyway, deliberately:
    a parser is not a port, so there is no second implementation to guess at, and being wrong costs
    30 lines.
-5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.test.ts`, demonstrated by
+5. ~~**Async-sink backpressure**~~ — asserted in `pipeline.spec.ts`, demonstrated by
    `examples/queue`. The sqlite example never showed it; see "Bounded memory" above.
 6. ~~**`JobIngress`, a Kafka adapter, an SSE frontend**~~ — cut, not deferred. They describe the
    service a caller builds *around* this library. See "Where the library stops".

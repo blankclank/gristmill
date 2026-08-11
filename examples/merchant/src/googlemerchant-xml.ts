@@ -14,12 +14,16 @@
 //
 // Edit the constants; no CLI on purpose.
 
-import { createLogger, run } from "@gristmill/core";
-import { startFixture } from "@gristmill/fixtures/spawn";
-import { xmlRows } from "@gristmill/parsers";
-import { httpSource } from "@gristmill/sources";
+import { createLogger, run } from "gristmill";
+import { startFixture } from "gristmill/fixtures/spawn";
+import { xmlRows } from "gristmill/parsers";
+import { httpSource } from "gristmill/sources";
 import { googleMerchantProduct } from "./lib/normalize.ts";
-import { productSchema, type ImportInformation, type Product } from "./lib/product.ts";
+import {
+	type ImportInformation,
+	type Product,
+	productSchema,
+} from "./lib/product.ts";
 import { openPublisher, PUBSUB_TOPIC } from "./lib/publisher.ts";
 
 const ROWS = 200_000;
@@ -39,63 +43,65 @@ const MESSY = 0.05;
 
 /** Every element the schema reads. */
 const FIELDS =
-  "id,title,description,link,image_link:imageLink,additional_image_link:additionalImage[3]," +
-  "availability,availability_date:availabilityDate,price:priceIso,sale_price:priceIso," +
-  "brand,gtin,mpn,condition,item_group_id:itemGroupId,color,size,gender,age_group:ageGroup," +
-  "material,pattern,size_system:sizeSystem,size_type:sizeType," +
-  "google_product_category:category,product_type:category," +
-  "shipping.country:countryCode,shipping.price:priceIso";
+	"id,title,description,link,image_link:imageLink,additional_image_link:additionalImage[3]," +
+	"availability,availability_date:availabilityDate,price:priceIso,sale_price:priceIso," +
+	"brand,gtin,mpn,condition,item_group_id:itemGroupId,color,size,gender,age_group:ageGroup," +
+	"material,pattern,size_system:sizeSystem,size_type:sizeType," +
+	"google_product_category:category,product_type:category," +
+	"shipping.country:countryCode,shipping.price:priceIso";
 
 /** What the feed's own record would carry, rather than any row of it. */
 const IMPORT: ImportInformation = {
-  feedId: "fixture-googlemerchant-xml",
-  isAdult: false,
-  countryCode: "DK",
+	feedId: "fixture-googlemerchant-xml",
+	isAdult: false,
+	countryCode: "DK",
 };
 
 // `using`: the fixture child dies with this scope, throw or not.
 using fixture = await startFixture();
 await using broker = PUBLISH
-  ? await openPublisher({
-      host: EMULATOR,
-      projectId: "gristmill-example",
-      topic: PUBSUB_TOPIC,
-      info: IMPORT,
-      feedFormat: "googlemerchant-xml",
-      outstanding: OUTSTANDING,
-      sample: SAMPLE,
-    })
-  : null;
+	? await openPublisher({
+			host: EMULATOR,
+			projectId: "gristmill-example",
+			topic: PUBSUB_TOPIC,
+			info: IMPORT,
+			feedFormat: "googlemerchant-xml",
+			outstanding: OUTSTANDING,
+			sample: SAMPLE,
+		})
+	: null;
 
 const feed =
-  `${fixture.origin}/feed?rows=${ROWS}&format=xml&ns=g&bad=${BAD}&messy=${MESSY}` +
-  `&fields=${FIELDS}`;
+	`${fixture.origin}/feed?rows=${ROWS}&format=xml&ns=g&bad=${BAD}&messy=${MESSY}` +
+	`&fields=${FIELDS}`;
 
 let first: Product | undefined;
 const log = createLogger();
 
 const report = await run({
-  source: httpSource(),
-  ref: { uri: feed },
-  batchSize: BATCH_SIZE,
-  logger: log,
+	source: httpSource(),
+	ref: { uri: feed },
+	batchSize: BATCH_SIZE,
+	logger: log,
 
-  // `stripPrefix: false`: only `title` and `link` have an unprefixed alternate, so stripping
-  // puts `g:price` and `g:brand` out of reach entirely.
-  parse: (bytes) => xmlRows(bytes, { stripPrefix: false }),
-  normalize: googleMerchantProduct(IMPORT),
-  schema: productSchema,
+	// `stripPrefix: false`: only `title` and `link` have an unprefixed alternate, so stripping
+	// puts `g:price` and `g:brand` out of reach entirely.
+	parse: (bytes) => xmlRows(bytes, { stripPrefix: false }),
+	normalize: googleMerchantProduct(IMPORT),
+	schema: productSchema,
 
-  async sink(batch, ctx) {
-    first ??= batch[0];
-    if (broker) await broker.publish(batch, ctx);
-    else ctx.count("handed over", batch.length);
-  },
+	async sink(batch, ctx) {
+		first ??= batch[0];
+		if (broker) await broker.publish(batch, ctx);
+		else ctx.count("handed over", batch.length);
+	},
 });
 
 // The last batches are still on the wire when `run` returns, so this is nobody's phase.
 const drainAt = performance.now();
-const acked = broker ? await broker.drain() : (report.counts["handed over"] ?? 0);
+const acked = broker
+	? await broker.drain()
+	: (report.counts["handed over"] ?? 0);
 const drainMs = performance.now() - drainAt;
 
 log.info("first product", { product: first });
@@ -103,12 +109,15 @@ log.info("acked", { acked, broker: Boolean(broker) });
 log.info("first rejects", { sample: report.issues.sample.slice(0, 3) });
 
 if (broker) {
-  log.info("drain", { ms: Math.round(drainMs), outstanding: OUTSTANDING });
-  const handed = report.counts["handed over"] ?? 0;
-  if (acked !== handed) log.warn("handed over but never acked", { missing: handed - acked });
+	log.info("drain", { ms: Math.round(drainMs), outstanding: OUTSTANDING });
+	const handed = report.counts["handed over"] ?? 0;
+	if (acked !== handed)
+		log.warn("handed over but never acked", { missing: handed - acked });
 
-  const back = await broker.sample();
-  if (back) log.info("one message read back", { message: back });
+	const back = await broker.sample();
+	if (back) log.info("one message read back", { message: back });
 } else {
-  log.info("nothing published — this is the rest", { rowsPerSec: report.rowsPerSec });
+	log.info("nothing published — this is the rest", {
+		rowsPerSec: report.rowsPerSec,
+	});
 }

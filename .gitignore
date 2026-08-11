@@ -7,3 +7,6 @@ node_modules/
 /tmp/
 dist/
 artifacts/
+
+.claude/*
+!.claude/skills/

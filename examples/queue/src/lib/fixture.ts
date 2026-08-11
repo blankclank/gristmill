@@ -5,6 +5,6 @@
 const BAD = 0.001;
 
 export const csvFeed = (origin: string, rows: number): string =>
-  `${origin}/feed?rows=${rows}&bad=${BAD}&fields=` +
-  "id,title,price:priceLocale,currency,stock,availability:availabilityMessy," +
-  "updatedAt,img:additionalImage[3]";
+	`${origin}/feed?rows=${rows}&bad=${BAD}&fields=` +
+	"id,title,price:priceLocale,currency,stock,availability:availabilityMessy," +
+	"updatedAt,img:additionalImage[3]";

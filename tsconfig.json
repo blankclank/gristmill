@@ -1,4 +1,22 @@
 {
-  "extends": "./tsconfig.base.json",
-  "include": ["packages/*/src/**/*.ts", "examples/*/src/**/*.ts"]
+	"$schema": "https://json.schemastore.org/tsconfig",
+	"extends": [
+		"@tsconfig/node26/tsconfig.json",
+		"@tsconfig/node-ts/tsconfig.json",
+		"@tsconfig/strictest/tsconfig.json"
+	],
+	"compilerOptions": {
+		// Nothing here emits: tsdown builds the package, and Node strips types everywhere else.
+		"noEmit": true,
+		// Both off in papi-core's tsconfig too: the ports carry optional fields that are
+		// genuinely `T | undefined`, and header maps are read by name.
+		"exactOptionalPropertyTypes": false,
+		"noPropertyAccessFromIndexSignature": false,
+		"types": ["node"],
+		// The node26 preset stops at es2025; `Array.fromAsync` lives in the esnext slice.
+		"lib": ["es2025", "ESNext.Collection", "ESNext.Temporal", "ESNext.Array"],
+		"allowImportingTsExtensions": true
+	},
+	"include": ["packages/*/src/**/*.ts", "examples/*/src/**/*.ts"],
+	"exclude": ["node_modules", "packages/*/dist"]
 }

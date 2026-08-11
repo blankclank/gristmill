@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: ".node-version"
+          cache: "pnpm"
+      - run: pnpm install
+      - run: pnpm run check
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run build
+      # Opens and maintains the "Version Packages" PR. It does not publish: the package is
+      # `private: true` and no registry has been chosen. Publishing needs three things added
+      # here — `packages: write` above, a `registry-url` on setup-node, and
+      # `publish: pnpm run ci:publish` below.
+      - uses: changesets/action@v1
+        with:
+          version: pnpm changeset version
+          commit: "chore: release"
+          title: "chore: release"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

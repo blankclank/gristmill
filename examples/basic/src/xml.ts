@@ -6,12 +6,12 @@
 //
 // Diff this against csv.ts: two imported names differ and nothing else does.
 
-import { createLogger, run } from "@gristmill/core";
-import { httpSource } from "@gristmill/sources";
-import { xmlRows } from "@gristmill/parsers";
-import { startFixture } from "@gristmill/fixtures/spawn";
-import { nestedProduct, productSchema, summarize } from "./lib/product.ts";
+import { createLogger, run } from "gristmill";
+import { startFixture } from "gristmill/fixtures/spawn";
+import { xmlRows } from "gristmill/parsers";
+import { httpSource } from "gristmill/sources";
 import { xmlFeed } from "./lib/fixture.ts";
+import { nestedProduct, productSchema, summarize } from "./lib/product.ts";
 
 const ROWS = 1_000_000;
 const BATCH_SIZE = 1000;
@@ -22,18 +22,18 @@ const log = createLogger();
 let kept = 0;
 
 const report = await run({
-  source: httpSource(),
-  ref: { uri: xmlFeed(fixture.origin, ROWS) },
-  batchSize: BATCH_SIZE,
-  logger: log,
+	source: httpSource(),
+	ref: { uri: xmlFeed(fixture.origin, ROWS) },
+	batchSize: BATCH_SIZE,
+	logger: log,
 
-  parse: (bytes) => xmlRows(bytes),
-  normalize: nestedProduct,
-  schema: productSchema,
+	parse: (bytes) => xmlRows(bytes),
+	normalize: nestedProduct,
+	schema: productSchema,
 
-  sink(batch) {
-    kept += batch.length; // stands in for upsertBatch
-  },
+	sink(batch) {
+		kept += batch.length; // stands in for upsertBatch
+	},
 });
 
 summarize(log, report, kept);

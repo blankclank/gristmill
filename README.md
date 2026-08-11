@@ -10,11 +10,16 @@ That holds for a gzipped feed too, and it took `node:zlib` to make it: 1.6 GB co
 512 MB — on Node 24, which is where that was measured and where it is still true. Node 26 fixed the
 web wrapper and the import stayed. [DESIGN.md](DESIGN.md) has both measurements.
 
-Node 26, pnpm, and no build step *here*: Node strips the types, so every package's `exports` points
-straight at `src/`. It refuses to strip them under a consumer's `node_modules`, so shipping the
-packages anywhere else does take a build — *Installing it elsewhere* is the whole of it. Every source
-and I/O call sits behind a port, and `@gristmill/core` reaches for `node:` exactly once — `zlib`, in
-`decompress.ts`, for the reason above.
+Node 26, pnpm, and no build step *here*: Node strips the types, so the package's `exports` points
+straight at `src/`. It refuses to strip them under a consumer's `node_modules`, so shipping it
+anywhere else does take a build — `publishConfig` swaps the map over to `dist/` at pack time, and
+tests, typecheck and every example still run off the source. Every source and I/O call sits behind a
+port, and the package reaches for `node:` exactly once — `zlib`, in `decompress.ts`, for the reason
+above.
+
+One package, five surfaces: `gristmill`, `gristmill/parsers`, `gristmill/sources`,
+`gristmill/coerce`, `gristmill/fixtures`. A consumer installs one thing and imports the surfaces it
+wants; the ones it never imports are never loaded.
 
 [DESIGN.md](DESIGN.md) — why everything is the way it is, what was measured, and what is next.
 
@@ -22,12 +27,13 @@ and I/O call sits behind a port, and `@gristmill/core` reaches for `node:` exact
 
 ```
 packages/
-  core/          @gristmill/core          pipeline, ports, batching, validation — one `node:` import, `zlib`
-  parsers/       @gristmill/parsers       ReadableStream in, rows out. CSV, XML, JSON and JSONL, no dependencies
-  coerce/        @gristmill/coerce        "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
-  sources/       @gristmill/sources       the SourceReaders — HTTP over global fetch, and files
-  fixtures/      @gristmill/fixtures      feed generator + a server that misbehaves on request
-  bench/         @gristmill/bench         measurements that settle a design question
+  gristmill/     the published package. One entry per surface, tests beside their subject
+    src/*.ts             gristmill            pipeline, ports, batching, validation — one `node:` import, `zlib`
+    src/parsers/         gristmill/parsers    ReadableStream in, rows out. CSV, XML, JSON and JSONL, no dependencies
+    src/coerce/          gristmill/coerce     "12,99 zł" -> 1299, "Ikke på lager" -> out_of_stock
+    src/sources/         gristmill/sources    the SourceReaders — HTTP over global fetch, and files
+    src/fixtures/        gristmill/fixtures   feed generator + a server that misbehaves on request. ESM only
+  bench/         @gristmill/bench         measurements that settle a design question. Private
 examples/
   basic/         end-to-end runs against the fixture server
                  src/*.ts     one runnable script per feature — diff them, they barely differ
@@ -43,15 +49,16 @@ bottom and lifts out whole.
 
 ## Use
 
-Needs Node >= 26, the version in `.nvmrc` — `import.meta.main`, `node:sqlite`, `using`, and type
-stripping without a flag.
+Needs Node >= 26, the version in `.node-version` — `import.meta.main`, `node:sqlite`, `using`, and
+type stripping without a flag.
 
 ```sh
 pnpm install
-pnpm test                 # node --test, no framework
+pnpm test                 # vitest, src/**/*.spec.ts
 pnpm typecheck
-pnpm build                # emit packages/*/dist — only needed to install this somewhere else
-pnpm tarballs             # build, then one .tgz per shippable package into artifacts/
+pnpm check                # biome — check:fix to write
+pnpm build                # emit packages/gristmill/dist — only needed to install this somewhere else
+pnpm changeset            # describe a change and the bump it deserves
 pnpm example:csv          # fetch a generated feed, parse it, print counts
 pnpm example:xml          # the same schema and sink, fed by nested XML
 pnpm example:json         # the same again, from a wrapped JSON array — `path` names the key
@@ -76,29 +83,29 @@ pnpm bench:memory         # peak RSS against feed length, and the HTTP read-ahea
 ## Installing it elsewhere
 
 Node strips types from source but never from a consumer's `node_modules` —
-`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, with no flag to turn it off. So the five shippable
-packages carry a `publishConfig` that repoints `exports` at `dist/`, and `pnpm tarballs` emits them:
+`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, with no flag to turn it off. So the package builds
+with tsdown and carries a `publishConfig` that repoints `exports` at `dist/`:
 
 ```sh
-pnpm tarballs             # artifacts/gristmill-{core,coerce,parsers,sources,fixtures}-0.1.0.tgz
+pnpm build                                  # packages/gristmill/dist
+cd packages/gristmill && pnpm pack          # gristmill-0.1.0.tgz, publishConfig already applied
 ```
 
-Cross-package `workspace:*` becomes a real version at pack time, so a consumer taking the tarballs
-directly has to pin all five — the transitive ones too:
+One tarball, one dependency, no `overrides` and nothing transitive to pin — the five surfaces travel
+together. `files: ["dist"]` is the whole publish surface: no `src`, and therefore no `.spec.ts`.
 
 ```jsonc
-{
-  "dependencies": { "@gristmill/core": "file:./vendor/gristmill-core-0.1.0.tgz", "…": "…" },
-  "overrides":    { "@gristmill/core": "file:./vendor/gristmill-core-0.1.0.tgz", "…": "…" }
-}
+{ "dependencies": { "gristmill": "file:./vendor/gristmill-0.1.0.tgz" } }
 ```
 
-Through a registry there is no `overrides` and no vendoring: flip `private` to `false` on the five,
-set `publishConfig.registry`, and `pnpm publish -r`. Either way the consumer needs Node >= 26 and
-nothing else — no tsconfig flags, and `skipLibCheck` can stay off.
+Every surface but `fixtures` ships ESM and CJS — `import` gets `.mjs`, `require()` gets `.cjs`.
+Fixtures is ESM only: it reads `import.meta.resolve` and `import.meta.main`, neither of which
+survives a CJS emit. Do not mix the two builds in one project — the error types are distinct
+constructors in each, so `instanceof` across a `require`/`import` boundary returns false.
 
-`src/` ships beside `dist/` so the declaration and source maps resolve; `exports` still admits only
-`dist/`.
+Through a registry: flip `private` to `false`, set `publishConfig.registry`, and let the release
+workflow publish. Either way the consumer needs Node >= 26 and nothing else — no tsconfig flags, and
+`skipLibCheck` can stay off.
 
 ## Fixture server
 

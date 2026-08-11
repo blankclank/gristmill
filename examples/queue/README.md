@@ -7,7 +7,7 @@ inside its read loop and pulls from the source only when the loop asks for more,
 that takes a network round trip per batch holds the feed back. The [sqlite
 example](../basic/src/sqlite.ts) cannot show that: `node:sqlite` is synchronous, so it
 blocks the loop rather than yielding it. The assertion itself lives in
-[pipeline.test.ts](../../packages/core/src/pipeline.test.ts) — "an async sink stops the
+[pipeline.spec.ts](../../packages/gristmill/src/pipeline.spec.ts) — "an async sink stops the
 source, rather than only the loop".
 
 The ack is not decoration. `ACK=0` swaps it for one `nc.flush()` per batch and runs 4x
