@@ -3,16 +3,7 @@
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
-	"scripts": {
-		"start:csv": "node src/csv.ts",
-		"start:xml": "node src/xml.ts",
-		"start:gzip": "node src/gzip.ts",
-		"start:file": "node src/file.ts",
-		"start:sqlite": "node src/sqlite.ts",
-		"start:unchanged": "node src/unchanged.ts"
-	},
 	"dependencies": {
-		"@standard-schema/spec": "^1.1.0",
 		"gristmill": "workspace:*",
 		"zod": "^4.4.3"
 	}

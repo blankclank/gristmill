@@ -1,7 +1,7 @@
 # The previous stream parsers, measured against ours
 
 What the stream parsers this package replaces cost, in throughput and in resident memory, on the
-same feeds `@gristmill/parsers` is benched on. The question this answers: do the previous parsers
+same feeds `gristmill/parsers` is benched on. The question this answers: do the previous parsers
 hold up under memory pressure, and how fast are they.
 
 The comparison scaffolding was temporary and has been removed from the tree. Reproduction recipe
@@ -9,14 +9,14 @@ is at the end.
 
 ## What was compared
 
-`ours` — `@gristmill/parsers` at `5399b85`: `csvRows`, `xmlRows`, `jsonRows`, `jsonlRows`.
+`ours` — `gristmill/parsers` at `5399b85`: `csvRows`, `xmlRows`, `jsonRows`, `jsonlRows`.
 
 `previous` — a production importer's stream-parsers package, copied verbatim: `StreamDSVParser`
 (csv-parser), `StreamXMLParser` (sax → node tree → mapper pass), `StreamJSONParser`
 (stream-json@1 + stream-chain), `StreamTXTLineParser` (readline), each behind `BatchStream`
 (batches of 1000) and `ExecuteStream`.
 
-Both read the same `@gristmill/fixtures` feeds. Before measuring anything, both were checked to
+Both read the same `gristmill/fixtures` feeds. Before measuring anything, both were checked to
 agree on the row count for all four formats — 500 rows each, identical tallies. The numbers below
 compare two parsers doing the same job, not one of them doing less of it.
 

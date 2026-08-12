@@ -9,8 +9,9 @@ merchants actually send, the check digits and truncation limits a production imp
 actually enforces, and the event envelope its consumers actually receive. It exists to
 answer "would this library survive the real thing", and the answer is the numbers below.
 
-Nothing here touches a partner. The feed is [`@gristmill/fixtures`](../../packages/fixtures)
-under `ns=g`, which already speaks this shape — `g:`-prefixed tags, a nested
+Nothing here touches a partner. The feed is
+[`gristmill/fixtures`](../../packages/gristmill/src/fixtures) under `ns=g`, which already
+speaks this shape — `g:`-prefixed tags, a nested
 `<g:shipping>`, a repeated `<g:additional_image_link>`. No captured feed is checked in and
 no credentials are needed.
 
@@ -46,8 +47,8 @@ What it costs: the original's rejections named the source element (`g:price`), a
 the field it failed to become (`priceAmount`). What it buys is that neither half does the
 other's job. `ctx.count` gives the element back — see *What the run reports*.
 
-Coercion is [`@gristmill/coerce`](../../packages/coerce), not hand-rolled — the same call the
-other two examples make. That is not tidiness. A hand-rolled `"1,234.56 USD"` reads as `1.234`
+Coercion is [`gristmill/coerce`](../../packages/gristmill/src/coerce), not hand-rolled — the
+same call the other two examples make. That is not tidiness. A hand-rolled `"1,234.56 USD"` reads as `1.234`
 and a hand-rolled `"1.234,56 EUR"` reads the same, both a thousandfold under, and both pass
 `z.number().positive()` and publish silently. `coerceMoney` answers in minor units and knows
 that JPY has none.

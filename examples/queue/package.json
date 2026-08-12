@@ -3,15 +3,9 @@
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
-	"scripts": {
-		"up": "docker compose up -d --wait",
-		"down": "docker compose down",
-		"start": "node src/queue.ts"
-	},
 	"dependencies": {
 		"@nats-io/jetstream": "^3.4.0",
 		"@nats-io/transport-node": "^3.4.0",
-		"@standard-schema/spec": "^1.1.0",
 		"gristmill": "workspace:*",
 		"zod": "^4.4.3"
 	}

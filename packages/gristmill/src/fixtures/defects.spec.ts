@@ -67,7 +67,7 @@ test("bad: the values are junk, the document is not", async () => {
 	}
 });
 
-// JSON.parse is the reference implementation; CSV and XML round-trip in packages/parsers.
+// JSON.parse is the reference implementation; CSV and XML round-trip in packages/gristmill/src/parsers.
 test("messy: legal encodings the reader must see through", async () => {
 	for (const format of FORMATS) {
 		const text = await at(format, { messy: 0.5 });

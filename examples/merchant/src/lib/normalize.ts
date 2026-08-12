@@ -115,7 +115,7 @@ const YEAR_1900 = Date.UTC(1900, 0, 1);
  *
  * Halves separately: `coerceDate` reads a whole "start / end" window as its start. And
  * `coerceDate` rather than `new Date`, which off ISO 8601 is implementation-defined and
- * reads a zoneless timestamp in the host's zone — see @gristmill/coerce/date.ts.
+ * reads a zoneless timestamp in the host's zone — see gristmill/coerce (date.ts).
  */
 function isSalePriceDateInEffect(date: string | null): boolean {
 	if (!date) return true;

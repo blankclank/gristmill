@@ -10,7 +10,7 @@ import {
 import type { Row } from "gristmill/parsers";
 import { z } from "zod";
 
-/** No z.coerce and no transforms: this only asserts, @gristmill/coerce parses. */
+/** No z.coerce and no transforms: this only asserts, gristmill/coerce parses. */
 export const productSchema = z.object({
 	id: z.string().min(1),
 	title: z.string().min(1),

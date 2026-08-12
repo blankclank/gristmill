@@ -10,7 +10,7 @@
 //
 // Adapted from a real importer's Google Merchant XML handler — same elements, same synonyms,
 // same rows accepted — but split the way this package asks: coercion in `normalize`, judgement
-// in `schema`. The feed is `@gristmill/fixtures` under `ns=g`; no partner is contacted.
+// in `schema`. The feed is `gristmill/fixtures` under `ns=g`; no partner is contacted.
 //
 // Edit the constants; no CLI on purpose.
 
